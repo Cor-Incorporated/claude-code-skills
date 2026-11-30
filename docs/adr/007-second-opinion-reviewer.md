@@ -14,8 +14,9 @@ opinion read for source-code changes (`rules/delegation.md`, the
 route depend on a ChatGPT / OpenAI account: no Codex subscription, no
 second opinion.
 
-Owner decision of 2026-11-30, verbatim:
-「レビュー係の指定をcodexからGLM-5.4に変更して、chatgptからの依存から脱却しましょう」
+Decision of 2026-11-30: the second-opinion reviewer moves from Codex
+CLI to GLM-5.4, so that the review route no longer depends on a ChatGPT /
+OpenAI account.
 
 ### What a same-model second read can and cannot prove
 
@@ -83,7 +84,7 @@ a hook, a script, or a required check.
 
 | Option | Rejection Reason |
 |--------|-----------------|
-| Keep Codex CLI as the second-opinion reviewer | Keeps the review route dependent on a ChatGPT / OpenAI account — the dependency the owner decided to remove on 2026-11-30 |
+| Keep Codex CLI as the second-opinion reviewer | Keeps the review route dependent on a ChatGPT / OpenAI account, the dependency removed by the decision of 2026-11-30 |
 | Claude Code on the z.ai provider with `claude -p` | Removes the OpenAI dependency, but the reviewer then runs in the implementer's own harness (same settings, hooks and skills), so its isolation is a fresh context only and read-only depends on how it is invoked rather than on an agent-level permission boundary. Not measured for this decision |
 
 ## Consequences
