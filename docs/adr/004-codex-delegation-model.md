@@ -3,6 +3,8 @@
 ## Status
 Accepted
 
+Amended 2026-11-30: route A (second-opinion review) moved from Codex CLI to a fresh GLM-5.4 read-only session; see ADR-007. Routes B and C are unchanged.
+
 ## Date
 2026-03-23
 

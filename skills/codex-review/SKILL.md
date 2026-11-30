@@ -1,13 +1,17 @@
 ---
 name: codex-review
-description: "Codexにセカンドオピニオンを求める。AI同士の忖度なしガチレビュー。Use when user mentions 'Codex レビュー', 'セカンドオピニオン', 'Codex の意見', 'Codex でレビュー'. Do NOT load for: 'Codex に実装させて', 'Codex Worker', 'Codex に作らせて', '実装を依頼'."
+description: "Codex CLI にレビューを依頼する（明示的に Codex を求められたときだけ）。AI同士の忖度なしガチレビュー。既定のセカンドオピニオン（旧経路A）は ADR-007 で GLM-5.4 の読み取り専用セッションに移った（rules/delegation.md）。Use when user mentions 'Codex レビュー', 'Codex の意見', 'Codex でレビュー'. Do NOT load for: 'セカンドオピニオン'（既定は GLM-5.4 第二読者）, 'Codex に実装させて', 'Codex Worker', 'Codex に作らせて', '実装を依頼'."
 allowed-tools: ["Bash", "Read"]
 argument-hint: "[code|plan|scope]"
 ---
 
 # Codex Review Integration Skill
 
-OpenAI Codex CLI を使用してコードレビュー時にセカンドオピニオンを提供するスキル。
+OpenAI Codex CLI を使用して、明示的に Codex が指定されたときにコードレビューを行うスキル。
+
+> **2026-11-30 ADR-007**: レビュー係（第二読者・旧経路A）は Codex CLI から GLM-5.4 の fresh read-only session に移った。
+> 起動は `opencode2 run --agent review --model zai-coding-plan/glm-5.4 "$(cat <prompt-file>)"`（`rules/delegation.md`、`docs/adr/007-second-opinion-reviewer.md`）。
+> このスキルは Codex を明示的に求められたときだけ使う。
 
 > **重要**: Codex MCP (`mcp__codex__*`) は使用禁止（delegation.md / Issue #72）。
 > 全ての Codex 呼び出しは `codex exec --sandbox read-only` で行う。
@@ -22,7 +26,7 @@ OpenAI Codex CLI を使用してコードレビュー時にセカンドオピニ
 ## 実行方法（統一: `codex exec --sandbox read-only`）
 
 全てのレビューは `codex exec --sandbox read-only` で実行する。
-`codex-parallel.sh --review`（Route A）も内部的に同じ CLI を呼ぶため、
+`codex-parallel.sh --review`（旧 Route A。ADR-007 以降はレビュー係の指定外）も内部的に同じ CLI を呼ぶため、
 直接 `codex exec` を使用することでシンプルに統一。
 
 ### 単発レビュー
@@ -104,5 +108,6 @@ ADR-004「Max 1 concurrent Codex request」は Route C（実装・workspace-writ
 ## 参考資料
 
 - ADR-004: Codex大規模委任モデル (`docs/adr/004-codex-delegation-model.md`)
+- ADR-007: 第二読者（GLM-5.4 読み取り専用セッション）(`docs/adr/007-second-opinion-reviewer.md`)
 - delegation.md: Codex CLI 経路 (`rules/delegation.md`)
 - block-codex-mcp.sh: 旧 MCP ブロック hook（`hooks/_unused/block-codex-mcp.sh` へ退避済み、現在は未登録・不発火）

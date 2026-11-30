@@ -67,9 +67,10 @@ Design decisions are recorded as ADRs in `docs/adr/`.
 | [001](docs/adr/001-posttooluse-quality-loop.md) | PostToolUse Quality Loop | Accepted |
 | [002](docs/adr/002-pointer-design-principle.md) | CLAUDE.md Pointer Design Principle | Accepted |
 | [003](docs/adr/003-feedback-speed-hierarchy.md) | Feedback Speed Hierarchy | Accepted |
-| [004](docs/adr/004-codex-delegation-model.md) | Codex Large-Scale Delegation Model | Accepted |
+| [004](docs/adr/004-codex-delegation-model.md) | Codex Large-Scale Delegation Model | Accepted (route A amended by ADR-007) |
 | [005](docs/adr/005-plans-json-migration.md) | Plans.md → JSON Migration | Rejected |
 | [006](docs/adr/006-minimal-safety-net.md) | Minimal Safety Net — Hook Reduction | Accepted |
+| [007](docs/adr/007-second-opinion-reviewer.md) | Second-Opinion Reviewer — Fresh GLM-5.4 Read-Only Session | Accepted |
 
 To add a new ADR, use the [template](docs/adr/template.md).
 
@@ -110,7 +111,7 @@ Reflect (gstack)
 | Skill | Purpose | Trigger |
 |-------|---------|---------|
 | `code-reviewer` | PR review with OWASP security checks | "review this PR", "code review" |
-| `codex-review` | Codex CLI second opinion review (parallel experts via `codex exec`) | "Codex レビュー", "セカンドオピニオン" |
+| `codex-review` | Codex CLI review on explicit request (parallel experts via `codex exec`); no longer the designated second opinion (ADR-007) | "Codex レビュー", "Codex の意見" |
 | `classify-review` | AI-based PR review severity re-classification (false positive filter) | /classify-review [PR#] |
 | `review-loop` | CI green + review LGTM auto-loop | /review-loop |
 | `bugfix` | Root cause analysis + fix all instances | /bugfix [description] |
@@ -177,11 +178,11 @@ Codex CLI (40%) — Sequential implementation, operations, quality audits
 
 The `agent-orchestrator` skill manages team composition, wave-based execution, and cross-review protocols.
 
-### Three Codex Delegation Pathways
+### Three Delegation Pathways (Codex on B and C only since ADR-007)
 
 | Route | Purpose | Command |
 |-------|---------|---------|
-| **A: Review** | Code review, second opinion (parallel experts) | `codex exec --sandbox read-only` / `codex-review` skill |
+| **A: Review** (second opinion) | Fresh read-only GLM-5.4 session — no longer Codex | `opencode2 run --agent review --model zai-coding-plan/glm-5.4 "$(cat <prompt-file>)"` |
 | **B: Handover** | Large implementation (requires user judgment) | Create handover doc → user passes to Codex |
 | **C: Parallel** | Independent tasks in isolated worktrees | `codex-parallel.sh` or `codex-orchestrate.sh` |
 
@@ -219,9 +220,10 @@ pipeline hard-blocked `gh pr create`/`gh pr merge` locally. That pipeline
 is retired. Merge safety is now the responsibility of **GitHub branch
 protection** (required status checks, required reviews, no force-push)
 configured on `main`/`develop`, plus the ordinary PR review workflow
-(`code-reviewer` skill, optional Codex CLI second opinion via
-`codex-review`). If branch protection is disabled or misconfigured on
-GitHub, there is no local backstop — see
+(`code-reviewer` skill, plus a fresh GLM-5.4 read-only second-opinion
+session per [ADR-007](docs/adr/007-second-opinion-reviewer.md)). If branch
+protection is disabled or misconfigured on GitHub, there is no local
+backstop — see
 [ADR-006's consequences](docs/adr/006-minimal-safety-net.md#consequences)
 for the explicit operational requirement this creates.
 

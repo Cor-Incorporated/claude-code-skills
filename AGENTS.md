@@ -126,7 +126,7 @@ truthful.
 | `rules/` | 7 global rule files (coding-style, git-workflow, quality, testing, delegation, hook-deployment, runbook) | Yes |
 | `skills/*/` | Repo-owned skill definitions | Yes |
 | `scripts/` | Utility scripts (codex orchestration, PR review, delivery scoring) | Yes |
-| `docs/adr/` | Architecture decision records (001–006) | Yes |
+| `docs/adr/` | Architecture decision records (001–007) | Yes |
 | `.claude/state/` | Hook runtime state files | Only for state/debug tasks |
 | `.opencode/` | Generated OpenCode files | No |
 
