@@ -4,9 +4,9 @@
 - 対話・判断・設計 → Claude Code
 - 2+独立タスク → Agent Team (TeamCreate)
 - 1タスク+長時間+自律+大規模 → Codex CLI経路C (唯一のCodex条件)
-- レビュー → code-reviewer + Codex CLI経路A
+- レビュー → code-reviewer + 第二読者 (GLM-5.4 の fresh read-only session)
 - GitHub/Supabase操作 → Codex CLI
-- 詳細: `docs/adr/004-codex-delegation-model.md`
+- 詳細: `docs/adr/004-codex-delegation-model.md`（経路B/C）、`docs/adr/007-second-opinion-reviewer.md`（第二読者）
 
 ## 並列上限
 サブエージェント5-7 / Bash3-4 / Codex CLI **1** / Agent Team最大5 / 合計7以下（根拠 = 当日中に検収できる量。検収実績で較正）。検収不能時間帯の完了は「完了候補」として翌朝の検収キューへ
@@ -109,10 +109,15 @@ AI が作成する非 merge commit の末尾に、次の trailer を 1 行記録
 これは可視化であり強制ではない。Claude Code の Co-Authored-By は削除せず併記する。
 trailer が無い、値が不正、または複数値が競合する commit は H10 で unknown として数える。
 
-## Codex CLI 3経路 → `scripts/README.md`
-- 経路A: `codex exec review` (レビュー)
+## Codex CLI 2経路・第二読者 → `scripts/README.md`
 - 経路B: ハンドオーバードキュメント → ユーザー経由
 - 経路C: `codex-parallel.sh` / `codex-orchestrate.sh` (実装)
+- 第二読者（旧経路A・レビュー）: Codex CLI ではなく GLM-5.4。毎回 fresh な read-only session を起動する → `docs/adr/007-second-opinion-reviewer.md`
+  - 起動: `opencode2 run --agent review --model zai-coding-plan/glm-5.4 "$(cat <prompt-file>)"`
+  - `review` agent は読み取り専用（ファイル読み取りと `git diff` / `git log` / `gh pr view` などの読み取り系コマンドのみ。テスト・ビルド・任意コマンドは実行できない）
+  - だから prompt に diff 範囲と実装側の probe 出力（実測コマンドと生出力）を載せる
+  - その証跡で確認できない主張は finding にせず、実装側が測るべき質問として返す
+  - 結果は従来どおり PR comment として記録する
 
 ## 禁止事項（ガイダンス）
 - 状態ファイルの直接書き込みは避ける
@@ -120,7 +125,7 @@ trailer が無い、値が不正、または複数値が競合する commit は 
 - コンテキスト予算を意識して不要な大量読み込みを避ける
 
 ## レビューパイプライン（ガイダンス。マージ安全性はGitHub branch protectionが担保）
-- ソースコード変更 → code-reviewer + Codex CLI
+- ソースコード変更 → code-reviewer + 第二読者 (GLM-5.4 の fresh read-only session)
 - CI/config/docs変更のみ → code-reviewer のみ
 - docs/chore/ci ブランチ → 省略可
 
