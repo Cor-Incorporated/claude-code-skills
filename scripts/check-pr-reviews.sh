@@ -22,7 +22,7 @@ while [ $# -gt 0 ]; do
         --latest-only) LATEST_ONLY=true ;;
         --json) JSON_OUTPUT=true ;;
         --evidence)
-            if [ $# -lt 2 ]; then
+            if [[ $# -lt 2 || -z $2 || $2 == --* ]]; then
                 echo "${USAGE}" >&2
                 echo "ERROR: --evidence needs a file path" >&2
                 exit 1
@@ -53,7 +53,7 @@ fi
 
 # Get latest push timestamp and commit
 # HEAD_SHA is the whole head commit, which Review-Evidence blocks compare in full; the display keeps 7.
-HEAD_SHA=$(gh pr view "$PR_NUMBER" --json headRefOid -q '.headRefOid' 2>/dev/null | head -c 40)
+HEAD_SHA=$(gh pr view "$PR_NUMBER" --json headRefOid -q '.headRefOid' 2>/dev/null) || HEAD_SHA=""
 LATEST_SHA="${HEAD_SHA:0:7}"
 LATEST_PUSH_TIME=$(gh pr view "$PR_NUMBER" --json updatedAt -q '.updatedAt' 2>/dev/null || echo "")
 
@@ -66,6 +66,30 @@ MUST_FIX=0
 SHOULD_FIX=0
 TOTAL_COMMENTS=0
 STALE_WARNING=""
+
+# Keep the legacy severity patterns, but only apply them outside evidence blocks.
+strip_review_evidence() {
+    awk '
+        function outside_block(line) {
+            if (line ~ /^[ \t]*Review-Evidence[ \t]*:[ \t]*v1[ \t]*$/) {
+                in_block = 1
+                return 0
+            }
+            if (in_block && line ~ /^[ \t]*(Reviewer-Tool|Reviewer-Model|Author-Model|Reviewed-Head|Reviewed-At|Read-Only|Findings|Same-Vendor-Reason)[ \t]*:/) {
+                return 0
+            }
+            in_block = 0
+            return 1
+        }
+        {
+            sub(/\r$/, "")
+            count = split($0 "\r", lines, /\r/)
+            for (i = 1; i < count; i++) {
+                if (outside_block(lines[i])) print lines[i]
+            }
+        }
+    '
+}
 
 # --- Source 1: Review bodies (gh api /pulls/{pr}/reviews) ---
 echo "--- Source 1: Review Bodies ---"
@@ -91,8 +115,9 @@ if [ "$REVIEW_BODIES" -gt 0 ]; then
             --jq '[.[] | select(.user.login == "claude[bot]" and .body != "")] | last | .body' 2>/dev/null || echo "")
     fi
     if [ -n "$LATEST_REVIEW" ]; then
-        BODY_MUST=$(echo "$LATEST_REVIEW" | grep -ciE "must fix|bug:|critical" || true)
-        BODY_SHOULD=$(echo "$LATEST_REVIEW" | grep -ciE "should fix|recommend" || true)
+        REVIEW_TEXT=$(printf '%s\n' "$LATEST_REVIEW" | strip_review_evidence)
+        BODY_MUST=$(printf '%s\n' "$REVIEW_TEXT" | grep -ciE "must fix|bug:|critical" || true)
+        BODY_SHOULD=$(printf '%s\n' "$REVIEW_TEXT" | grep -ciE "should fix|recommend" || true)
         MUST_FIX=$((MUST_FIX + BODY_MUST))
         SHOULD_FIX=$((SHOULD_FIX + BODY_SHOULD))
     fi
@@ -152,9 +177,10 @@ if [ "$ISSUE_COMMENTS" -gt 0 ]; then
             --jq '[.[] | select(.user.login == "claude[bot]")] | last | .body' 2>/dev/null || echo "")
     fi
     if [ -n "$LATEST_ISSUE_COMMENT" ] && [ "$LATEST_ISSUE_COMMENT" != "null" ]; then
-        IC_MUST=$(echo "$LATEST_ISSUE_COMMENT" | grep -ciE "must fix|🔴|bug:" || true)
-        IC_SHOULD=$(echo "$LATEST_ISSUE_COMMENT" | grep -ciE "should fix|🟠|recommend" || true)
-        IC_OBS=$(echo "$LATEST_ISSUE_COMMENT" | grep -ciE "observation|🟡|minor|nit" || true)
+        ISSUE_TEXT=$(printf '%s\n' "$LATEST_ISSUE_COMMENT" | strip_review_evidence)
+        IC_MUST=$(printf '%s\n' "$ISSUE_TEXT" | grep -ciE "must fix|🔴|bug:" || true)
+        IC_SHOULD=$(printf '%s\n' "$ISSUE_TEXT" | grep -ciE "should fix|🟠|recommend" || true)
+        IC_OBS=$(printf '%s\n' "$ISSUE_TEXT" | grep -ciE "observation|🟡|minor|nit" || true)
         MUST_FIX=$((MUST_FIX + IC_MUST))
         SHOULD_FIX=$((SHOULD_FIX + IC_SHOULD))
         echo "  Latest summary: MUST_FIX=${IC_MUST}, SHOULD_FIX=${IC_SHOULD}, OBSERVATIONS=${IC_OBS}"
@@ -163,33 +189,121 @@ fi
 
 # --- Source 4: Review-Evidence v1 blocks, whoever posted them ---
 # The Reviewed-Head inside each block decides freshness (another head is rejected), so
-# --latest-only adds no time filter here. Bodies are joined with a blank line so that
-# no block spans two comments.
+# --latest-only adds no time filter here. Each post is one element in the JSON array.
 echo ""
 echo "--- Source 4: Review-Evidence ---"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EVIDENCE_PY="$SCRIPT_DIR/lib/review_evidence.py"
-EVIDENCE_ARGS=(--head "$HEAD_SHA")
-for f in ${EVIDENCE_FILES[@]+"${EVIDENCE_FILES[@]}"}; do
-    EVIDENCE_ARGS+=(--evidence "$f")
-done
-EVIDENCE_TEXT=""
-for endpoint in "pulls/${PR_NUMBER}/reviews" "pulls/${PR_NUMBER}/comments" "issues/${PR_NUMBER}/comments"; do
-    EVIDENCE_PART=$(gh api "repos/${REPO}/${endpoint}" \
-        --jq '[.[] | .body // ""] | join("\n\n")' 2>/dev/null || echo "")
-    EVIDENCE_TEXT="${EVIDENCE_TEXT}
-${EVIDENCE_PART}"
-done
+EVIDENCE_ERROR=""
 EVIDENCE_RC=0
-EVIDENCE_JSON=""
-if ! command -v python3 >/dev/null 2>&1 || [ ! -f "$EVIDENCE_PY" ]; then
-    EVIDENCE_MISSING="python3 or lib/review_evidence.py is missing next to this script"
-    echo "  ERROR: ${EVIDENCE_MISSING}; Review-Evidence blocks were not counted"
-    EVIDENCE_JSON="{\"error\": \"${EVIDENCE_MISSING}; Review-Evidence blocks were not counted\"}"
-elif $JSON_OUTPUT; then
-    EVIDENCE_JSON=$(printf '%s\n' "$EVIDENCE_TEXT" | python3 -I "$EVIDENCE_PY" "${EVIDENCE_ARGS[@]}" --json) || EVIDENCE_RC=$?
+EVIDENCE_RESULT=""
+note_evidence_error() {
+    printf 'review-evidence: %s\n' "$1" >&2
+    EVIDENCE_ERROR="${EVIDENCE_ERROR:+$EVIDENCE_ERROR; }$1"
+}
+
+if [[ ! $HEAD_SHA =~ ^[0123456789abcdef]{40}$ ]]; then
+    note_evidence_error "PR head ${HEAD_SHA} is not 40 lowercase hex characters"
+elif ! command -v python3 >/dev/null 2>&1 || [ ! -f "$EVIDENCE_PY" ]; then
+    note_evidence_error "python3 or lib/review_evidence.py is missing next to this script"
+elif ! command -v jq >/dev/null 2>&1; then
+    note_evidence_error "jq is required to combine the fetched review bodies"
+elif ! EVIDENCE_DIR=$(mktemp -d); then
+    note_evidence_error "could not create a temporary directory"
 else
-    printf '%s\n' "$EVIDENCE_TEXT" | python3 -I "$EVIDENCE_PY" "${EVIDENCE_ARGS[@]}" 2>&1 | sed 's/^/  /' || EVIDENCE_RC=$?
+    trap 'rm -rf -- "$EVIDENCE_DIR"' EXIT
+    # Stage each endpoint independently so a failed page cannot spoil the others.
+    PAGE_FILES=(/dev/null)
+    for endpoint in "pulls/${PR_NUMBER}/reviews" "pulls/${PR_NUMBER}/comments" "issues/${PR_NUMBER}/comments"; do
+        PAGE_FILE="$EVIDENCE_DIR/pages-${#PAGE_FILES[@]}.json"
+        if gh api "repos/${REPO}/${endpoint}" --paginate \
+            --jq '[.[] | .body // ""]' >"$PAGE_FILE" 2>/dev/null; then
+            PAGE_FILES+=("$PAGE_FILE")
+        else
+            note_evidence_error "fetch failed: ${endpoint} (exit $?)"
+        fi
+    done
+
+    BODIES_FILE="$EVIDENCE_DIR/bodies.json"
+    if jq -cs 'add // []' "${PAGE_FILES[@]}" >"$BODIES_FILE"; then
+        EVIDENCE_ARGS=(--head "$HEAD_SHA" --bodies-json "$BODIES_FILE")
+        for f in ${EVIDENCE_FILES[@]+"${EVIDENCE_FILES[@]}"}; do
+            EVIDENCE_ARGS+=(--evidence "$f")
+        done
+        EVIDENCE_RESULT="$EVIDENCE_DIR/result.json"
+        python3 -I "$EVIDENCE_PY" "${EVIDENCE_ARGS[@]}" --json </dev/null >"$EVIDENCE_RESULT" 2>/dev/null || EVIDENCE_RC=$?
+        case "$EVIDENCE_RC" in
+            0|2|3) ;; # Success, a structured input error, or no counted blocks.
+            *)
+                note_evidence_error "lib/review_evidence.py exited ${EVIDENCE_RC}"
+                EVIDENCE_RESULT=""
+                ;;
+        esac
+    else
+        note_evidence_error "could not combine the fetched review bodies"
+    fi
+fi
+
+STALE=false
+if [ -n "$STALE_WARNING" ]; then STALE=true; fi
+EVIDENCE_FD=1
+if $JSON_OUTPUT; then EVIDENCE_FD=3; fi
+if command -v python3 >/dev/null 2>&1; then
+    python3 -I -c '
+import json, sys
+
+mode, path, code, error, *fields = sys.argv[1:]
+result = {"counted": 0, "rejected": 0, "blocks": []}
+if path:
+    try:
+        with open(path, encoding="utf-8") as stream:
+            report = json.load(stream)
+        if not isinstance(report, dict) or (code == "2" and not report.get("error")):
+            raise ValueError
+        result = report
+    except (OSError, ValueError):
+        result["error"] = "lib/review_evidence.py gave no JSON result (exit %s)" % code
+
+if result.get("error"):
+    print("review-evidence: " + result["error"], file=sys.stderr)
+    error = "; ".join(filter(None, (error, result["error"])))
+if error:
+    result["error"] = error
+
+if mode == "true":
+    doc = dict(field.split("=", 1) for field in fields)
+    for key in ("must_fix", "should_fix", "inline", "summaries"):
+        doc[key] = int(doc[key])
+    for key in ("latest_only", "stale"):
+        doc[key] = doc[key] == "true"
+    result["incomplete"] = bool(error)
+    doc["review_evidence"] = result
+    print(json.dumps(doc, indent=2, sort_keys=True))
+else:
+    for block in result["blocks"]:
+        print("  {decision}: {reason} [{source}:{line}]".format(**block))
+    print("  review-evidence counted=%d rejected=%d%s" % (
+        result["counted"] or 0, result["rejected"] or 0, " incomplete=1" if error else ""))
+' "$JSON_OUTPUT" "$EVIDENCE_RESULT" "$EVIDENCE_RC" "$EVIDENCE_ERROR" \
+        "pr=$PR_NUMBER" "repo=$REPO" "head=$LATEST_SHA" "head_sha=$HEAD_SHA" \
+        "latest_push=$LATEST_PUSH_TIME" "latest_only=$LATEST_ONLY" "must_fix=$MUST_FIX" \
+        "should_fix=$SHOULD_FIX" "inline=$INLINE_COUNT" "summaries=$ISSUE_COMMENTS" \
+        "stale=$STALE" >&"$EVIDENCE_FD" || note_evidence_error "could not format the evidence result"
+elif $JSON_OUTPUT; then
+    if ! jq -n --arg pr "$PR_NUMBER" --arg repo "$REPO" --arg head "$LATEST_SHA" \
+        --arg head_sha "$HEAD_SHA" --arg latest_push "$LATEST_PUSH_TIME" \
+        --argjson latest_only "$LATEST_ONLY" --argjson stale "$STALE" \
+        --argjson must_fix "$MUST_FIX" --argjson should_fix "$SHOULD_FIX" \
+        --argjson inline "$INLINE_COUNT" --argjson summaries "$ISSUE_COMMENTS" \
+        --arg error "$EVIDENCE_ERROR" '
+        {$pr, $repo, $head, $head_sha, $latest_push, $latest_only, $stale,
+         $must_fix, $should_fix, $inline, $summaries, error: "python3 is required for --json",
+         review_evidence: {counted: 0, rejected: 0, blocks: [], incomplete: true, $error}}
+        ' >&3; then
+        printf '%s\n' '{"error":"python3 is required for --json","review_evidence":{"error":"python3 is missing","counted":0,"rejected":0,"blocks":[],"incomplete":true}}' >&3
+    fi
+else
+    printf '  review-evidence counted=0 rejected=0 incomplete=1\n'
 fi
 
 # --- Summary ---
@@ -201,36 +315,6 @@ echo "  Inline:     ${INLINE_COUNT}"
 echo "  Summaries:  ${ISSUE_COMMENTS}"
 if [ -n "$STALE_WARNING" ]; then
     echo "  WARNING:    ${STALE_WARNING}"
-fi
-
-if $JSON_OUTPUT; then
-    # One JSON object on the caller's stdout: the numbers of the summary and the Source 4 result.
-    if command -v python3 >/dev/null 2>&1; then
-        python3 -I -c '
-import json, sys
-doc = {}
-for pair in sys.argv[1:]:
-    key, value = pair.split("=", 1)
-    doc[key] = value
-for key in ("must_fix", "should_fix", "inline", "summaries"):
-    doc[key] = int(doc[key])
-for key in ("latest_only", "stale"):
-    doc[key] = doc[key] == "true"
-try:
-    doc["review_evidence"] = json.loads(doc["review_evidence"])
-except ValueError:
-    doc["review_evidence"] = {"error": "review_evidence.py gave no JSON result (exit %s)" % doc["evidence_rc"]}
-doc.pop("evidence_rc", None)
-print(json.dumps(doc, indent=2, sort_keys=True))
-' \
-            "pr=$PR_NUMBER" "repo=$REPO" "head=$LATEST_SHA" "head_sha=$HEAD_SHA" \
-            "latest_push=$LATEST_PUSH_TIME" "latest_only=$LATEST_ONLY" "must_fix=$MUST_FIX" \
-            "should_fix=$SHOULD_FIX" "inline=$INLINE_COUNT" "summaries=$ISSUE_COMMENTS" \
-            "stale=$([ -n "$STALE_WARNING" ] && echo true || echo false)" \
-            "evidence_rc=$EVIDENCE_RC" "review_evidence=$EVIDENCE_JSON" >&3
-    else
-        printf '{"error": "python3 is required for --json", "review_evidence": %s}\n' "$EVIDENCE_JSON" >&3
-    fi
 fi
 
 if [ -n "$STALE_WARNING" ]; then
