@@ -103,7 +103,7 @@ record that fits the repository:
 | Repository | On the pull request | Full Review-Evidence block |
 | --- | --- | --- |
 | Private | the full block | on the pull request |
-| Public tooling repository (this repository, the OpenCode fork, the CLI) | the block with `Reviewer-Model` and `Author-Model` written as the model family — the prefix from the vendor table (for example `glm`, `gpt`, `claude`), or `unknown` for a model not in the table — without version or plan names | a private evidence ledger |
+| Public tooling repository (this repository, the OpenCode fork, the CLI) | the block with `Reviewer-Model` and `Author-Model` written as the model family — the prefix from the vendor table (for example `glm`, `gpt`, `claude`), or `unknown` for a model not in the table; `human` stays `human` — without version or plan names | a private evidence ledger |
 | Public repository that does not record tool attribution (the company site, the site builder, the product site) | `Reviewed-Head`, `Findings`, the statement that a separate reader read the head, and the id of the record in the private evidence ledger; no tool, vendor or model name | a private evidence ledger |
 
 A same-vendor fallback compares two models of one vendor, which the family
@@ -114,8 +114,8 @@ a same-vendor read.
 
 The location of the private evidence ledger is an open decision. Until it is
 set, the full record is kept in a private repository chosen by the
-maintainers, and the PR comment carries its id (repository path and
-commit). Once the counting script accepts `--evidence <file>` (a separate
+maintainers, and the PR comment carries its id: the SHA-256 of the full
+record, which names neither the repository nor the path where it is kept. Once the counting script accepts `--evidence <file>` (a separate
 change), it reads the block from the pull request and the ledger.
 
 ### Writer concurrency and enforcement
