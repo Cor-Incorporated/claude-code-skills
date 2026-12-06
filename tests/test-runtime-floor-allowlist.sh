@@ -20,7 +20,9 @@
 #      secret_read: must_deny は両方で deny、observed_false_positives は env なしで
 #      deny / env ありで allow。composition_opened_by_proposal は、composition_fixed_in
 #      より前の enforcer では env ありで allow (= enforced にしない理由)、以後は deny
-#   L3 egress: enforcer が requires_enforcer なら incident_inputs の after・must_allow・
+#   L0 版の門 cor_at_least: 同じ upstream の Cor mirror (X.Y.Z-cor.N) で N が宣言以上なら
+#      「直した後」の枝。新しい release でも L3 の requires_commit の一致で宣言の見直しを求める
+#   L3 egress: enforcer が requires_enforcer 以降 (cor_at_least) なら incident_inputs の after・must_allow・
 #      must_deny を宣言どおりの env で確かめ、env を外す片側変異で red になることも
 #      確かめる。それより前の enforcer (5.16.0) では incident_inputs の before が再現する
 #      ことだけ確かめ、after は「切り替え待ち (人間ゲート)」として SKIP に数える
@@ -121,6 +123,59 @@ out="$(python3 "$C" "$SB/repo.json" "$SB/broken.json" "$SB/live.json")"; rc=$?
 grep -q 'scripts/check-plugin-ids.py" "$REPO_DIR/settings.json" "$installed_plugins" "$CLAUDE_DIR/settings.json"' "$ROOT/setup.sh" \
   && ok "L4 setup.sh runs scripts/check-plugin-ids.py against the live settings.json" || bad "L4 wiring" "setup.sh does not call the check with the live file"
 
+# --- L0: the version gate the enforcer-side branches use ------------------------
+# cor_at_least <installed> <declared>: true when both are the same upstream release
+# of the Cor mirror (X.Y.Z-cor.N) and the installed N is at least the declared N.
+# L2's composition_fixed_in and L3's requires_enforcer take the post-fix branch on
+# a newer mirror release too, so a release bump no longer turns their checks into
+# "before" rows. A newer release still has to match egress.requires_commit (L3),
+# so the declaration is reviewed again on every release.
+cor_at_least() {
+  local have="$1" need="$2" hb hn nb nn
+  local re='^((0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8}))-cor\.(0|[1-9][0-9]{0,8})$'
+  [[ "$have" =~ $re ]] || return 1
+  hb="${BASH_REMATCH[1]}"; hn="${BASH_REMATCH[5]}"
+  [[ "$need" =~ $re ]] || return 1
+  nb="${BASH_REMATCH[1]}"; nn="${BASH_REMATCH[5]}"
+  [[ "$hb" == "$nb" ]] && (( 10#$hn >= 10#$nn ))
+}
+while read -r have need want; do
+  if cor_at_least "$have" "$need"; then got=yes; else got=no; fi
+  [[ "$got" == "$want" ]] && ok "L0 cor_at_least $have $need = $want" || bad "L0 cor_at_least" "$have $need: want $want, got $got"
+done <<'CASES'
+5.16.0-cor.2 5.16.0-cor.2 yes
+5.16.0-cor.3 5.16.0-cor.2 yes
+5.16.0-cor.10 5.16.0-cor.9 yes
+5.16.0-cor.1 5.16.0-cor.2 no
+5.16.0 5.16.0-cor.1 no
+5.17.0-cor.1 5.16.0-cor.2 no
+5.16.0-cor.2x 5.16.0-cor.2 no
+5.15.0-cor.3 5.16.0-cor.2 no
+5.16.0-cor.2-dirty 5.16.0-cor.2 no
+5.16.0-cor.02 5.16.0-cor.2 no
+05.16.0-cor.2 05.16.0-cor.2 no
+5.16.0-cor.18446744073709551618 5.16.0-cor.2 no
+5.16.0-cor.2 5.16.0-cor.18446744073709551617 no
+CASES
+# The declared versions are checked as raw JSON strings: shell command substitution
+# would drop a trailing newline and let a malformed declaration through the gate.
+decl_bad="$(python3 -c 'import json,re,sys
+d=json.load(open(sys.argv[1]))
+rx=re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})-cor\.(0|[1-9][0-9]{0,8})")
+for k,v in (("egress.requires_enforcer",d["egress"]["requires_enforcer"]),("secret_read.composition_fixed_in",d["secret_read"]["composition_fixed_in"])):
+    if not (isinstance(v,str) and rx.fullmatch(v)): print("%s=%r" % (k,v))' "$DECL" 2>&1)"; decl_rc=$?
+[[ "$decl_rc" -eq 0 && -z "$decl_bad" ]] && ok "L0 the declared enforcer versions are canonical X.Y.Z-cor.N strings" || bad "L0 declared version" "rc=$decl_rc $decl_bad"
+# Both enforcer branches must go through the gate: a caller put back to exact
+# equality would pass the table above and the cor.2-on-cor.2 run.
+callers="$(grep -cxF -e '    if cor_at_least "$VERSION" "$FIXED_IN"; then' -e '  if cor_at_least "$VERSION" "$REQUIRES"; then' "$0")"
+[[ "$callers" -eq 2 ]] && ok "L0 both enforcer branches call cor_at_least (L2 composition_fixed_in, L3 requires_enforcer)" \
+  || bad "L0 callers" "expected 2 'if cor_at_least \"\$VERSION\"' callers, found $callers"
+# One-sided mutation: the old exact-equality gate rejects a newer release, so the
+# L0 table above must go red under it.
+mut_out="$(cor_at_least() { [[ "$1" == "$2" ]]; }; cor_at_least 5.16.0-cor.3 5.16.0-cor.2 && echo yes || echo no)"
+[[ "$mut_out" == no ]] && ok "L0 mutation: exact equality would reject 5.16.0-cor.3 against 5.16.0-cor.2 (the gate the table pins)" \
+  || bad "L0 mutation" "exact equality accepted a newer release: $mut_out"
+
 # --- L2 / L3 / L4 live: the enforcer ------------------------------------------
 # The installed plugin is the one installed_plugins.json records, not the highest cache directory:
 # after a switch both 5.16.0/ and 5.16.0-cor.1/ stay, and `sort -V` puts "5.16.0/" last (#456 review).
@@ -139,8 +194,14 @@ elif [[ ! -x "$BIN" ]]; then
   skp "L3 harness enforcer not installed on this machine"
   skp "L4 live: harness plugin not installed on this machine"
 else
-  VERSION="$("$BIN" version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?' | head -1)"
-  [[ -n "$VERSION" ]] || VERSION="$(basename "${PLUGIN_ROOT%/}")"
+  # The version is the first word of `harness version` (for example "5.16.0-cor.2 (Name)"),
+  # taken whole: no partial match that could drop a malformed suffix, no fallback to the
+  # directory name, and a failing `version` command is a failure. cor_at_least rejects
+  # anything that is not a canonical X.Y.Z-cor.N.
+  ver_out="$("$BIN" version 2>/dev/null)"; ver_rc=$?
+  VERSION="${ver_out%%[[:space:]]*}"
+  [[ "$ver_rc" -eq 0 && "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] \
+    || bad "enforcer version" "$BIN version exited $ver_rc with: ${ver_out:-<nothing>}"
   echo "enforcer: $BIN (version ${VERSION:-unknown})"
   PROJ="$SB/proj"
   mkdir -p "$PROJ/.git"
@@ -184,7 +245,7 @@ print(h.get("permissionDecisionReason","") if h.get("permissionDecision")=="deny
   FIXED_IN="$(jq_decl secret_read.composition_fixed_in)"
   while IFS= read -r cmd; do
     r0="$(decide "$cmd")"; r1="$(decide "$cmd" "$SECRET_ENV")"
-    if [[ "$VERSION" == "$FIXED_IN" ]]; then
+    if cor_at_least "$VERSION" "$FIXED_IN"; then
       [[ "$r0" == RUNTIME_FLOOR:secret-read* && "$r1" == RUNTIME_FLOOR:secret-read* ]] \
         && ok "L2 composition closed in $FIXED_IN (denied with the proposal): $cmd" \
         || bad "L2 composition_fixed_in $FIXED_IN does not close" "$cmd -> now='$r0' proposed='$r1'"
@@ -205,7 +266,7 @@ print(h.get("permissionDecisionReason","") if h.get("permissionDecision")=="deny
   REQUIRES="$(jq_decl egress.requires_enforcer)"
   incidents() { python3 -c 'import json,sys
 for r in json.load(open(sys.argv[1]))["egress"]["incident_inputs"]: print(r["id"]+"\t"+r[sys.argv[2]]+"\t"+r["cmd"])' "$DECL" "$1"; }
-  if [[ "$VERSION" == "$REQUIRES" ]]; then
+  if cor_at_least "$VERSION" "$REQUIRES"; then
     while IFS=$'\t' read -r id want cmd; do
       r="$(decide "$cmd" "${EGRESS_ENV[@]}")"
       got=allow; [[ -n "$r" ]] && got=deny
@@ -247,11 +308,13 @@ print(d["plugins"]["harness@claude-code-harness-marketplace"][0].get("gitCommitS
       # An override build is checked binary by binary against the pinned commit of its own checkout.
       TOP="$(git -C "${BIN%/*}" rev-parse --show-toplevel 2>/dev/null)"
       if [[ -n "$TOP" ]] && git -C "$TOP" cat-file -e "$PIN^{commit}" 2>/dev/null; then
-        diffs=""
-        for f in "${BIN%/*}"/harness-*; do
+        diffs=""; compared=0
+        for f in "$BIN" "${BIN%/*}"/harness-*; do
           [[ -f "$f" ]] || continue
+          compared=$((compared + 1))
           git -C "$TOP" show "$PIN:bin/${f##*/}" 2>/dev/null | cmp -s - "$f" || diffs="$diffs ${f##*/}"
         done
+        [[ "$compared" -gt 0 ]] || diffs=" (no harness-* binary next to $BIN to compare)"
         [[ -z "$diffs" ]] && ok "L3 override binaries equal those at egress.requires_commit ($PIN)" \
           || bad "L3 requires_commit" "declared=$PIN; these binaries differ from that commit:$diffs"
       else
