@@ -48,7 +48,7 @@ CI (min) — "Gate at PR"
 Review (h) — "Judgment calls"
 ├─ Architecture fitness
 ├─ Business logic correctness
-└─ Scope: human/Codex CLI judgment
+└─ Scope: human judgment and second reader (ADR-008)
 ```
 
 ### Linter Config Protection (PreToolUse)
