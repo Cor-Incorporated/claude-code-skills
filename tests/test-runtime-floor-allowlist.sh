@@ -200,7 +200,7 @@ else
   # anything that is not a canonical X.Y.Z-cor.N.
   ver_out="$("$BIN" version 2>/dev/null)"; ver_rc=$?
   VERSION="${ver_out%%[[:space:]]*}"
-  [[ "$ver_rc" -eq 0 && "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] \
+  [[ "$ver_rc" -eq 0 && "$VERSION" =~ ^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(-cor\.(0|[1-9][0-9]{0,8}))?$ ]] \
     || bad "enforcer version" "$BIN version exited $ver_rc with: ${ver_out:-<nothing>}"
   echo "enforcer: $BIN (version ${VERSION:-unknown})"
   PROJ="$SB/proj"

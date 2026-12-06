@@ -134,7 +134,7 @@ python3 -c 'import json,os;d=json.load(open(os.path.expanduser("~/.claude/plugin
 cd ~/Developer/claude-code-skills && bash tests/test-runtime-floor-allowlist.sh | tail -2
 ```
 
-`pass=71 fail=0 skip=0`（2026-10-31 16:08 JST に mirror の build で実測。binary は e74049c0 と同じ）。テストは `installed_plugins.json` の installPath の enforcer を使い、その `gitCommitSha` が宣言の `egress.requires_commit` と同じことも確かめる。`skip=1` なら、installed はまだ 5.16.0。
+`fail=0 skip=0` であること（2026-12-06 に 5.16.0-cor.2 で `pass=87 fail=0 skip=0`。2026-10-31 16:08 JST の初回は `pass=71 fail=0 skip=0`）。テストは `installed_plugins.json` の installPath の enforcer を使い、その `gitCommitSha` が宣言の `egress.requires_commit` と同じことも確かめる。`skip` か `fail` が 1 以上なら、installed の版か sha が宣言と違う（上の確認と前提 1 を見る）。
 
 ```bash
 cd ~/Developer/claude-code-skills && bash tests/test-auto-broadcast-optout.sh | tail -2
