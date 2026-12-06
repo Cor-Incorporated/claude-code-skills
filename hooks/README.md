@@ -35,7 +35,7 @@ runtime can execute them.
 | Metric | Value |
 |---|---|
 | Events covered | 7 (`SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PreCompact`, `UserPromptSubmit`, `Stop`) |
-| Registered entries | 29 (the pinned count is `docs/CANONICAL-STATE.md`, link-tested by `tests/test-pairs-link.sh` pair13) |
+| Registered entries | 30 (the pinned count is `docs/CANONICAL-STATE.md`, link-tested by `tests/test-pairs-link.sh` pair13) |
 | Hard blocks (exit 2 possible) | 4 (+ the H17 common control, which blocks via JSON `permissionDecision: deny` / `decision: block`) |
 | Archived in `_unused/` | Standalone retired hooks used by `setup.sh` for pruning |
 
