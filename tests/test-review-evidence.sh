@@ -3,8 +3,9 @@
 #
 #   a. scripts/lib/review_evidence.py — 単体。どの塊が数えられ、どれが拒まれるか。
 #   b. scripts/check-pr-reviews.sh の Source 4 — 結合。gh を一時 dir の偽物に差し替える。
-#   c. 赤の確かめ（結合）。Source 4 を除くと件数が出ず、整形を壊すと incomplete=1 が出ない。
+#   c. 赤の確かめ（結合）。Source 4 やエラー処理を壊した写しを走らせる。
 #   d. 赤の確かめ（単体）。review_evidence.py の規則を 1 つずつ壊すと a が落ちる。
+#   e. 静的な確かめ。結果ファイルの受け渡しと、塊のキー一覧を現版と変異版で見る。
 #
 # 偽物の gh は `--jq` の式を実物の jq で評価する（gh と同じ式を通すため）。jq が無い環境では
 # b と c は走らず SKIP として数える。実ネットワークも実行者の gh 認証も使わない: 偽物が
@@ -50,6 +51,7 @@ OTHER=1111111111111111111111111111111111111111
 UPPER=0123456789ABCDEF0123456789ABCDEF01234567
 IDEO=$'\u3000' # 全角空白 (U+3000)。ASCII の空白だけを見る版は、これを「値が在る」と数える。
 NBSP=$'\u00a0' # no-break space (U+00A0)
+ZWSP=$'\342\200\213' # zero-width space (U+200B)
 
 # block [Key=VALUE | omit=KEY]... — 数える塊（GLM が書き、Codex が読む、head 一致）を組み立てる。
 # 引数は 1 行の差し替え。omit=KEY はその行を落とす。Same-Vendor-Reason は指定したときだけ末尾に付く。
@@ -288,6 +290,9 @@ expect_block "rejected: a space in the reviewer's model name of another vendor" 
     "Reviewer-Model gpt 5 has whitespace in the model name" Reviewer-Model="gpt 5"
 expect_block "rejected: a no-break space in the author's model name" 0 1 \
     "Author-Model glm-5.${NBSP}4 has whitespace in the model name" Author-Model="glm-5.${NBSP}4"
+expect_block "rejected: U+200B in the reviewer's model name" 0 1 \
+    "Reviewer-Model 'glm-5.\u200b4' has a Unicode format character in the model name (U+200B)" \
+    Reviewer-Model="glm-5.${ZWSP}4" Same-Vendor-Reason=claimed
 # 比べるのは casefold。long s (ſ) は lower() では s に縮まないので、lower() だと別 model になる。
 expect_block "rejected: the author's model spelled with a long s, even with a reason" 0 1 \
     "is the author's model" Reviewer-Model="deepſeek-v3" Author-Model=deepseek-v3 Same-Vendor-Reason=claimed
@@ -471,6 +476,33 @@ if [ "$HAVE_JQ" -eq 1 ]; then
     printf '[1]' >"$SB/number.json"
     expect_rc "--bodies-json whose element is not a string: exit 2, names the element" 2 \
         "--bodies-json $SB/number.json: element 0 is not a string" --head "$HEAD" --bodies-json "$SB/number.json"
+
+    at_bodies_limit="--bodies-json at 16 MiB: the valid comment counts"
+    over_bodies_limit="--bodies-json over 16 MiB: refused with exit 2"
+    if focused "$at_bodies_limit" || focused "$over_bodies_limit"; then
+        bodies_limit_file="$SB/bodies-limit.json"
+        if python3 -I - "$SB/one.txt" "$bodies_limit_file" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+block = Path(sys.argv[1]).read_text(encoding="utf-8")
+empty = json.dumps(["", block])
+other = "x" * ((16 << 20) - len(empty))
+Path(sys.argv[2]).write_bytes(json.dumps([other, block]).encode("ascii"))
+PY
+        then
+            expect_result "$at_bodies_limit" 1 0 "[$bodies_limit_file[1]:1]" \
+                --head "$HEAD" --bodies-json "$bodies_limit_file"
+            # JSON の形を保ったまま上限を 1 byte 超える。
+            printf '\n' >>"$bodies_limit_file"
+            expect_rc "$over_bodies_limit" 2 \
+                "review-evidence: refused $bodies_limit_file: --bodies-json $bodies_limit_file is larger than 16 MiB (16777217 bytes)" \
+                --head "$HEAD" --bodies-json "$bodies_limit_file"
+        else
+            bad "could not prepare the --bodies-json size checks" "$bodies_limit_file"
+        fi
+    fi
 
     # one_json — OUT 全体が JSON の文書 1 つだけのとき 0。前に余計な行があったり、文書が 2 つ
     # 並んでいたりしても落ちる（`jq -e` 単独は文書を順に読み、最後の文書だけで通る）。
@@ -759,6 +791,19 @@ Findings: critical=0 high=0 medium=1 low=0"
     }
 
     echo "--- 三箇所の本文を、投稿者を問わず読む ---"
+    # Build an unrelated post on disk. The fake gh reads it with --slurpfile.
+    jq -n '"x" * (2 * 1024 * 1024)' >"$SB/large-comment.json" \
+        || die "the large fake comment could not be written" "$SB/large-comment.json"
+    run_large_bodies_check() {
+        FAKE_BLOCK_WHERE=reviews FAKE_WITH_BAD_BLOCK=1 FAKE_BAD_BLOCK_FILE="$SB/large-comment.json" \
+            run_check 123 --json
+    }
+    run_large_bodies_check
+    want_json "a 2 MiB unrelated comment and a valid block: counted=1, complete" 0 \
+        '.review_evidence.counted == 1 and .review_evidence.rejected == 0
+         and .review_evidence.incomplete == false
+         and (.review_evidence.blocks | length) == 1 and .review_evidence.blocks[0].decision == "counted"'
+
     FAKE_BLOCK_WHERE=reviews
     run_check 123
     want "a block in a review by someone: counted=1, exit 0" 0 "review-evidence counted=1 rejected=0"
@@ -943,6 +988,28 @@ Findings: critical=0 high=0 medium=1 low=0"
     want "--latest-only: the block's own head decides, counted=1" 0 "review-evidence counted=1 rejected=0"
 
     echo "--- Source 4 が失敗しても、結果が大きくても、exit code は決まる ---"
+    mkdir "$SB/format-failure" || die "the fake formatter directory could not be created" "$SB/format-failure"
+    REVIEW_EVIDENCE_REAL_PYTHON=$(command -v python3) || die "python3 could not be located" "$PATH"
+    export REVIEW_EVIDENCE_REAL_PYTHON
+    cat >"$SB/format-failure/python3" <<'EOF' || die "the fake python3 could not be written" "$SB/format-failure"
+#!/usr/bin/env bash
+if [ "${1:-}" = -I ] && [ "${2:-}" = -c ]; then
+    exit 7
+fi
+exec "$REVIEW_EVIDENCE_REAL_PYTHON" "$@"
+EOF
+    chmod +x "$SB/format-failure/python3" || die "the fake python3 could not be made executable" "$SB/format-failure"
+    run_format_failure() {
+        CHECK_PATH="$SB/format-failure:$PATH" FAKE_BLOCK_WHERE=reviews FAKE_BOT_ISSUE_BODY=summary \
+            run_check 123 --latest-only
+    }
+    run_format_failure
+    want_err_count "a formatter that dies: note_evidence_error reports it exactly once, stale exit 2" 2 1 \
+        '^review-evidence: could not format the evidence result$'
+    want "a formatter that dies: the stale verdict is still printed" 2 "Review still pending"
+    want_line "a formatter that dies: Source 4 is incomplete" 2 \
+        "  review-evidence counted=0 rejected=0 incomplete=1"
+
     FAKE_BLOCK_WHERE=none
     FAKE_BOT_ISSUE_BODY=summary
     run_check 123 --latest-only --json --evidence "$SB/missing.txt"
@@ -1068,6 +1135,25 @@ Findings: critical=0 high=0 medium=1 low=0"
     run_check 123
     want "the same fake gh on the current script: counted=1" 0 "review-evidence counted=1 rejected=0"
 
+    LOW_LIMIT="$SB/low-limit/check-pr-reviews.sh"
+    mkdir -p "$SB/low-limit/lib" || die "the 1 MiB limit mutant could not be prepared" "$LOW_LIMIT"
+    cp "$CHECK" "$LOW_LIMIT" || die "the script could not be copied" "$CHECK"
+    mutate "$TOOL" "$SB/low-limit/lib/review_evidence.py" 'BODIES_LIMIT = 16 << 20' 'BODIES_LIMIT = 1 << 20' \
+        || die "mutation low limit could not be applied" "$TOOL"
+    UNDER_TEST="$LOW_LIMIT" run_large_bodies_check
+    want_json "mutant low limit goes red at: script counts a block next to a 2 MiB post" 0 \
+        '.review_evidence.counted == null and .review_evidence.incomplete == true
+         and (.review_evidence.error | contains("is larger than 1 MiB"))'
+
+    NO_FORMAT_NOTE="$SB/no-format-note/check-pr-reviews.sh"
+    mkdir -p "$SB/no-format-note/lib" || die "the formatter error mutant could not be prepared" "$NO_FORMAT_NOTE"
+    cp "$TOOL" "$SB/no-format-note/lib/review_evidence.py" || die "the helper could not be copied" "$TOOL"
+    mutate "$CHECK" "$NO_FORMAT_NOTE" '|| note_evidence_error "could not format the evidence result"' '|| true' \
+        || die "mutation formatter error could not be applied" "$CHECK"
+    UNDER_TEST="$NO_FORMAT_NOTE" run_format_failure
+    want_err_not "mutant formatter error goes red at: note_evidence_error reports it, stale exit 2" 2 \
+        "review-evidence: could not format the evidence result"
+
     NO_MARKER="$SB/no-marker/check-pr-reviews.sh"
     mkdir -p "$SB/no-marker/lib" || die "the formatter mutant could not be prepared" "$NO_MARKER"
     cp "$TOOL" "$SB/no-marker/lib/review_evidence.py" || die "the helper could not be copied" "$TOOL"
@@ -1121,6 +1207,8 @@ else
         'if keys["Reviewer-Tool"] == "claude-code":' 'if False:'
     red_if model-space "rejected: a space in the reviewer's model name, even with a reason" \
         'space = whitespace_in(name)' 'space = None'
+    red_if model-format "rejected: U+200B in the reviewer's model name" \
+        'character.isspace() or unicodedata.category(character) == "Cf"' 'character.isspace()'
     red_if casefold "rejected: the author's model spelled with a long s, even with a reason" \
         'if model_name(reviewer).casefold() == model_name(author).casefold():' \
         'if model_name(reviewer).lower() == model_name(author).lower():'
@@ -1136,6 +1224,101 @@ else
     red_if bodies-joined "two comments, each with half of the block: counted=0, no block spans comments" \
         'return [("%s[%d]" % (path, index), body) for index, body in enumerate(bodies)]' \
         'return [(path, "\n".join(bodies))]'
+    red_if bodies-limit-low "$at_bodies_limit" 'BODIES_LIMIT = 16 << 20' 'BODIES_LIMIT = 1 << 20'
+    red_if bodies-limit-high "$over_bodies_limit" 'BODIES_LIMIT = 16 << 20' 'BODIES_LIMIT = 17 << 20'
+fi
+
+if [ -z "${IN_MUTANT:-}" ]; then
+    echo ""
+    echo "=== e. 静的な確かめ（結果ファイル・キー一覧）==="
+    # Linux の 1 引数の上限に頼らず、helper から整形までの結果ファイルの経路を見る。
+    check_result_file() {
+        python3 -I - "$1" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1]).read_text(encoding="utf-8")
+source = source.partition("# --- Source 4:")[2].partition("# --- Summary ---")[0]
+source = re.sub(r"\\\n[ \t]*", " ", source)
+helper = re.search(r'(?m)^[ \t]*python3 -I "\$EVIDENCE_PY"[^\n]* >"\$EVIDENCE_RESULT"(?:\s|$)', source)
+capture = re.search(r'\$\([^\n]*"\$EVIDENCE_PY"', source)
+formatter = re.search(
+    r"""(?ms)^[ \t]*python3 -I -c '(.*?)\n'[ \t]+"\$JSON_OUTPUT"[ \t]+"\$EVIDENCE_RESULT"[ \t]""",
+    source,
+)
+if not helper or capture:
+    sys.exit("helper must write its JSON result to a file without command substitution")
+if not formatter or not all(fragment in formatter[1] for fragment in (
+    "mode, path, code, error, *fields = sys.argv[1:]",
+    "with open(path,",
+    "report = json.load(stream)",
+)):
+    sys.exit("formatter must read the JSON from the result file passed by path")
+PY
+    }
+
+    check_evidence_keys() {
+        python3 -I - "$1" "$2" <<'PY'
+import ast
+import re
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1]).read_text(encoding="utf-8")
+strip = source.partition("strip_review_evidence() {")[2].partition("\n}")[0]
+start = re.search(r'if \(line ~ /\^\[ \\t\]\*([\w-]+)\[ \\t\]\*:', strip)
+fields = re.search(r'if \(in_block && line ~ /\^\[ \\t\]\*\(([^)]+)\)\[ \\t\]\*:', strip)
+script_keys = ({start[1]} if start else set()) | (set(fields[1].split("|")) if fields else set())
+
+helper = ast.parse(Path(sys.argv[2]).read_text(encoding="utf-8"))
+wanted = {"MANDATORY_KEYS", "OPTIONAL_KEYS"}
+declarations = {
+    target.id: ast.literal_eval(node.value)
+    for node in helper.body if isinstance(node, ast.Assign)
+    for target in node.targets if isinstance(target, ast.Name) and target.id in wanted
+}
+helper_keys = set().union(*declarations.values())
+if not start or not fields or declarations.keys() != wanted or script_keys != helper_keys:
+    sys.exit(f"script keys: {sorted(script_keys)}\nhelper keys: {sorted(helper_keys)}")
+PY
+    }
+
+    if output=$(check_result_file "$CHECK" 2>&1); then
+        ok "helper JSON reaches the formatter through a file"
+    else
+        bad "helper JSON reaches the formatter through a file" "$output"
+    fi
+    if output=$(check_evidence_keys "$CHECK" "$TOOL" 2>&1); then
+        ok "severity filter keys match the helper's mandatory and optional keys"
+    else
+        bad "severity filter keys match the helper's mandatory and optional keys" "$output"
+    fi
+
+    argv_script="$SB/check-pr-reviews.argv.sh"
+    if ! mutate "$CHECK" "$argv_script" \
+        'python3 -I "$EVIDENCE_PY" "${EVIDENCE_ARGS[@]}" --json </dev/null >"$EVIDENCE_RESULT" 2>/dev/null' \
+        'EVIDENCE_RESULT=$(python3 -I "$EVIDENCE_PY" "${EVIDENCE_ARGS[@]}" --json </dev/null 2>/dev/null)'; then
+        bad "mutation argv could not be applied" "$CHECK"
+    elif output=$(check_result_file "$argv_script" 2>&1); then
+        bad "mutant argv stays green" "$argv_script"
+    elif [ "$output" = "helper must write its JSON result to a file without command substitution" ]; then
+        ok "mutant argv goes red at: helper JSON reaches the formatter through a file"
+    else
+        bad "mutant argv failed for an unexpected reason" "$output"
+    fi
+
+    missing_key_script="$SB/check-pr-reviews.missing-key.sh"
+    if ! mutate "$CHECK" "$missing_key_script" '|Same-Vendor-Reason)' ')'; then
+        bad "mutation missing key could not be applied" "$CHECK"
+    elif output=$(check_evidence_keys "$missing_key_script" "$TOOL" 2>&1); then
+        bad "mutant missing key stays green" "$missing_key_script"
+    elif grep -q '^script keys:' <<<"$output" && grep -q "^helper keys: .*'Same-Vendor-Reason'" <<<"$output"; then
+        ok "mutant missing key goes red at: severity filter keys match the helper"
+        printf '%s\n' "$output"
+    else
+        bad "mutant missing key failed for an unexpected reason" "$output"
+    fi
 fi
 
 echo ""
