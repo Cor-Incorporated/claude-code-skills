@@ -4,9 +4,10 @@
     python3 -I review_evidence.py --head <40 lowercase hex> [--evidence FILE]...
         [--bodies-json FILE] [--json] [< text]
 
-Stdin and each --evidence FILE are each one comment. Each string in the JSON array
-from --bodies-json FILE is another comment. Blocks never span comments. Both file
-options accept regular files up to 1 MiB. Nothing is fetched.
+Stdin and each --evidence FILE are each one comment. Each JSON array entry from
+--bodies-json FILE is another comment, either a string or an object with string
+source and body fields. Blocks never span comments. Both options accept only
+regular files, up to 1 MiB for --evidence and 16 MiB for --bodies-json. Nothing is fetched.
 A block starts at a line whose key is ``Review-Evidence`` and is that line plus the
 consecutive lines whose key is one of ``KEYS``. A blank line, a line with any other
 key, or the end of the text ends it. Every block prints one line, ``counted:`` or
@@ -19,7 +20,8 @@ A block counts when all of these hold:
   - Reviewed-Head is 40 lowercase hex characters and equals --head exactly
   - Reviewer-Tool is codex, opencode or claude-code and Read-Only is the value
     of that tool
-  - Model names contain no whitespace after removing the provider prefix.
+  - Model names contain no whitespace or Unicode format characters (Cf) after
+    removing the provider prefix.
     Vendor detection and model comparison use casefold on the resulting names.
   - Author-Model human counts with any reviewer vendor, including unknown.
     For a model author, both vendors must be known. Different vendors count.
@@ -38,6 +40,7 @@ import os
 import re
 import stat
 import sys
+import unicodedata
 
 MANDATORY_KEYS = (
     "Review-Evidence",
@@ -76,6 +79,7 @@ KEY_LINE = re.compile(r"[ \t]*([A-Za-z][A-Za-z0-9-]*)[ \t]*:[ \t]*(.*?)[ \t]*")
 LINE_BREAK = re.compile(r"\r\n?|\n")
 SHOW_LIMIT = 60
 EVIDENCE_LIMIT = 1 << 20
+BODIES_LIMIT = 16 << 20
 
 
 class InputError(Exception):
@@ -100,8 +104,11 @@ def model_name(model):
 
 
 def whitespace_in(name):
-    """The first whitespace character in a model name, if any."""
-    return next((character for character in name if character.isspace()), None)
+    """The first whitespace or Unicode format character in a model name, if any."""
+    return next(
+        (character for character in name if character.isspace() or unicodedata.category(character) == "Cf"),
+        None,
+    )
 
 
 def vendor_of(model):
@@ -189,8 +196,11 @@ def judge(keys, seen):
         name = model_name(model)
         space = whitespace_in(name)
         if space is not None:
-            reason = "%s %s has whitespace in the model name (U+%04X)"
-            return "rejected", reason % (key, show(model), ord(space)), seen
+            if space.isspace():
+                reason = "%s %s has whitespace in the model name (U+%04X)"
+                return "rejected", reason % (key, show(model), ord(space)), seen
+            reason = "%s %r has a Unicode format character in the model name (U+%04X)"
+            return "rejected", reason % (key, model, ord(space)), seen
     reviewer_seen, author_seen = show(reviewer), show(author)
     reviewer_vendor = vendor_of(reviewer)
     if author.casefold() == "human":
@@ -224,48 +234,59 @@ def judge(keys, seen):
     return "counted", reason % (reviewer_vendor, models), seen
 
 
-def check_file(status, path, option):
-    """Refuse any input that is not a regular file of at most 1 MiB."""
+def check_file(status, path, option, limit):
+    """Refuse non-regular files and files exceeding this option's limit."""
     if not stat.S_ISREG(status.st_mode):
         raise InputError("%s %s is not a regular file" % (option, path), refused_path=path)
-    if status.st_size > EVIDENCE_LIMIT:
-        reason = "%s %s is larger than 1 MiB (%d bytes)" % (option, path, status.st_size)
+    if status.st_size > limit:
+        reason = "%s %s is larger than %d MiB (%d bytes)" % (
+            option, path, limit >> 20, status.st_size
+        )
         raise InputError(reason, refused_path=path)
 
 
-def read_file(path, option):
+def read_file(path, option, limit):
     """Read an input file after checking its type and size."""
     try:
-        check_file(os.stat(path), path, option)
+        check_file(os.stat(path), path, option, limit)
         # Keep a FIFO swapped in after stat from blocking open, then verify the open file.
         with open(
             path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)
         ) as handle:
-            check_file(os.fstat(handle.fileno()), path, option)
-            data = handle.read(EVIDENCE_LIMIT + 1)
+            check_file(os.fstat(handle.fileno()), path, option, limit)
+            data = handle.read(limit + 1)
     except OSError as error:
         raise InputError(
             "cannot read %s %s: %s" % (option, path, error.strerror or error)
         ) from error
-    if len(data) > EVIDENCE_LIMIT:
-        reason = "%s %s grew beyond 1 MiB while reading" % (option, path)
+    if len(data) > limit:
+        reason = "%s %s grew beyond %d MiB while reading" % (option, path, limit >> 20)
         raise InputError(reason, refused_path=path)
     return data
 
 
 def body_sources(path):
     """Read the array of comment bodies and give each body its own source label."""
-    data = read_file(path, "--bodies-json")
+    data = read_file(path, "--bodies-json", BODIES_LIMIT)
     try:
         bodies = json.loads(data)
     except (ValueError, RecursionError) as error:
         raise InputError("--bodies-json %s is not JSON: %s" % (path, error)) from error
     if not isinstance(bodies, list):
         raise InputError("--bodies-json %s is not a JSON array" % path)
+    if all(isinstance(body, str) for body in bodies):
+        return [("%s[%d]" % (path, index), body) for index, body in enumerate(bodies)]
+
+    sources = []
     for index, body in enumerate(bodies):
-        if not isinstance(body, str):
-            raise InputError("--bodies-json %s: element %d is not a string" % (path, index))
-    return [("%s[%d]" % (path, index), body) for index, body in enumerate(bodies)]
+        if isinstance(body, str):
+            sources.append(("%s[%d]" % (path, index), body))
+        elif isinstance(body, dict) and all(isinstance(body.get(key), str) for key in ("source", "body")):
+            sources.append((body["source"], body["body"]))
+        else:
+            reason = "--bodies-json %s: element %d is not a string or an object with string source and body"
+            raise InputError(reason % (path, index))
+    return sources
 
 
 def stdin_text():
@@ -337,7 +358,7 @@ def parse_args(argv):
     parser.add_argument(
         "--bodies-json",
         metavar="FILE",
-        help="a JSON array of comment body strings",
+        help="a JSON array of comment strings or objects with source and body fields",
     )
     parser.add_argument(
         "--json", action="store_true", help="print one JSON object instead of lines"
@@ -356,7 +377,7 @@ def main(argv):
         return fail(reason, args.json)
     sources = [("stdin", stdin_text())]
     sources += [
-        (path, read_file(path, "--evidence").decode("utf-8", "replace"))
+        (path, read_file(path, "--evidence", EVIDENCE_LIMIT).decode("utf-8", "replace"))
         for path in args.evidence
     ]
     if args.bodies_json is not None:
