@@ -58,7 +58,7 @@ shellcheck -S error hooks/*.sh              # errors only (must pass)
 bash -n hooks/*.sh scripts/*.sh setup.sh    # syntax check each file
 python3 -m json.tool settings.json          # JSON validity
 python3 -m json.tool .claude/settings.local.json
-bash tests/test-*.sh                        # run all test suites (91 at the top level; 28 retired suites remain in tests/_unused/)
+bash tests/test-*.sh                        # run every top-level suite (retired suites remain in tests/_unused/)
 ```
 
 Delivery quality score: `python3 scripts/delivery_score.py` (or `--json` for CI).
