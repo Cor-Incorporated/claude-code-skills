@@ -12,8 +12,9 @@ Accepted
 read-only session for the second reader. Route A needs a second model's
 judgment and a measured read-only launch method. The author's test results
 and raw probe outputs remain the evidence for claims about behavior.
-For public repositories, the review process keeps the names of tools and
-models involved in the change out of public PR comments.
+In a public repository, anyone reading the pull request must be able to see
+that the second reader was a different model, without the exact versions or
+plan names of the tools involved.
 
 ## Decision
 
@@ -27,14 +28,15 @@ when it cannot be used on the current machine (for example, because the
 tool is missing or has no login), or when two consecutive attempts on the same change time out or
 fail to launch. In that case, a different model from the same vendor may be
 used with an eligible launch method other than a Claude Code subagent.
-Record the reason on one `Same-Vendor-Reason` line.
+Record the reason on one `Same-Vendor-Reason` line, and for two failed
+attempts name where the logs of both attempts are kept.
 
 Any reader model meets the model condition for a human-authored change.
 A record with `Author-Model: unknown` does not count. If the author model
 does not match the vendor table, the record does not count until the
 author's vendor is known.
 
-Strip a provider prefix such as `zai-coding-plan/` or `openrouter/` before
+Strip a provider prefix such as `openrouter/` before
 comparing model names or matching a model name to a vendor. Match model
 names case-insensitively, so `GLM-5.4` matches `glm`. An `unknown`
 vendor never counts as a different vendor.
@@ -60,7 +62,7 @@ and record any additional method before counting it.
 | Tool | Launch method | Eligibility | Version | Observed result |
 | --- | --- | --- | --- | --- |
 | Codex CLI | `codex exec -s read-only` | Eligible | codex-cli 0.173.0 | The OS sandbox denied the write with `operation not permitted`. |
-| OpenCode 2.x | `opencode2 run --agent review` | Eligible | opencode 2.4.1-cor.3 (`opencode2`) | Write and edit tools were unavailable. The shell returned `permission.rejected`. |
+| OpenCode 2.x | `opencode2 run --agent review` | Eligible | OpenCode 2.x (`opencode2`) | Write and edit tools were unavailable. The shell returned `permission.rejected`. |
 | Claude Code | Subagent with only `Read`, `Grep`, `Glob` | Eligible | Claude Code 2.1.312 | The subagent had no write tools. A subagent whose tools include `Bash`, `Write` or `Edit` does not qualify. |
 | Cursor | `cursor-agent -p --mode plan` / `cursor-agent -p --mode ask` | Ineligible | cursor-agent 2026.12.04-3564be9 | The write was not refused in either mode, so neither mode is a read-only launch method. |
 
@@ -94,10 +96,15 @@ Same-Vendor-Reason: <one line for a same-vendor fallback>
 [handover review record](../../skills/handover/common-clauses.md).
 Review the new head after a push and record its SHA.
 
-In a public repository, put the review text (findings and questions),
-`Reviewed-Head`, and `Findings` in the PR comment. Keep tool and model names
-in the full local evidence file. In a private repository, the PR comment may
-contain the full block.
+Post the Review-Evidence block with the review text (findings and
+questions) as a PR comment. In a public repository, write `Reviewer-Model`
+and `Author-Model` as the model family without version or plan names (for
+example `glm`, `gpt`, `claude`), so the vendor stays visible on the pull
+request; keep the exact names in a local evidence file. A same-vendor
+fallback compares two models of one family, so in a public repository its
+full record stays in the local evidence file and the PR comment says that it
+is a same-vendor read. In a private repository, the PR comment may contain
+the full block.
 
 ### Writer concurrency and enforcement
 
@@ -126,8 +133,9 @@ Review-Evidence v1 block to the script.
   produce correlated misses and cannot establish independence. Objective
   evidence comes from tests that fail when the defect is present and the
   raw output of measured probes.
-- Public PR comments retain the review text, reviewed commit, and finding
-  counts. Full evidence for those reviews stays in a local file.
+- Public PR comments show the review text, the reader's vendor and model
+  family, the reviewed commit and the finding counts; exact model names stay
+  in a local file.
 - The decision adds no hooks or required checks. The existing CI loop over
   `tests/test-*.sh` runs [`tests/test-adr008-reader-table-link.sh`](../../tests/test-adr008-reader-table-link.sh)
   to check that the declarations in this ADR and the delegation rules agree.

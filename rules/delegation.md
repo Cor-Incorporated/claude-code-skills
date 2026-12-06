@@ -118,7 +118,7 @@ trailer が無い、値が不正、または複数値が競合する commit は 
 
 ## 第二読者 → ADR-008
 
-[ADR-008](../docs/adr/008-second-reader-by-condition.md) に従い、書いた model と別 vendor の model を新しい読み取り専用セッションで起動する。別 vendor の読み手がこの機械で使えない場合（例: 未導入・未ログイン）、または同じ変更で起動失敗か時間切れが 2 回続いた場合だけ、同じ vendor の別 model に切り替え、証跡に `Same-Vendor-Reason` を 1 行追加する。AI が書いた変更を Claude Code の subagent で読む場合は別 vendor の model を使う。
+[ADR-008](../docs/adr/008-second-reader-by-condition.md) に従い、書いた model と別 vendor の model を新しい読み取り専用セッションで起動する。別 vendor の読み手がこの機械で使えない場合（例: 未導入・未ログイン）、または同じ変更で起動失敗か時間切れが 2 回続いた場合だけ、同じ vendor の別 model に切り替え、証跡に `Same-Vendor-Reason` を 1 行追加する（2 回の失敗が理由なら、2 回分の log の置き場を書く）。AI が書いた変更を Claude Code の subagent で読む場合は別 vendor の model を使う。
 
 人が書いた変更はどの model でも読める。`Author-Model: unknown` の記録は数えない。author model が ADR-008 の vendor 表に無い場合は、vendor が分かるまで数えない。model 名は provider 接頭辞（`/` の前）を外し、大文字小文字を区別せずに照合する。
 
@@ -145,7 +145,7 @@ Findings: critical=<n> high=<n> medium=<n> low=<n>
 Same-Vendor-Reason: <同じ vendor に切り替えた理由を 1 行>
 ```
 
-push 後は新しい head を読み直す。公開 repository の PR comment には査読の本文（指摘と質問）と `Reviewed-Head`・`Findings` を書く。道具と model の名前はローカルの証跡 file に記録する。非公開 repository の PR comment には証跡全体を書いてよい。
+push 後は新しい head を読み直す。証跡の塊は査読の本文（指摘と質問）と一緒に PR comment に書く。公開 repository では `Reviewer-Model`・`Author-Model` を版や契約の名前を除いた model の系統（例 `glm`・`gpt`・`claude`）で書き、正確な名前はローカルの証跡 file に残す。同じ vendor の fallback は公開の PR comment では「同じ vendor の読み」とだけ書き、塊の全体はローカルの証跡 file に残す。非公開 repository の PR comment には塊の全体を書いてよい。
 
 集計には [`scripts/check-pr-reviews.sh`](../scripts/check-pr-reviews.sh) を手動で実行する。ローカルの証跡 file を渡す `--evidence <file>` は別の変更で追加する。
 
