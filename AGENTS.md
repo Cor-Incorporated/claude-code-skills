@@ -39,6 +39,8 @@ Do **not** echo the input JSON back on stdout at `exit 0`. All hooks in this rep
   budgeting, and Codex call cadence are no longer hook-enforced; they are
   delegated to GitHub branch protection, the PR review workflow, and
   agent judgement guided by `rules/*.md`.
+  For source-code changes, the PR workflow uses a second reader who meets
+  the model, read-only launch, and evidence conditions in [ADR-008](docs/adr/008-second-reader-by-condition.md).
 - **`hooks/_unused/`** contains retired hooks whose filenames are used by
   `setup.sh` to prune old installations. The former `gate-modes/` modules
   have been removed from the repository. Do not copy or register retired hooks.
@@ -126,7 +128,7 @@ truthful.
 | `rules/` | 7 global rule files (coding-style, git-workflow, quality, testing, delegation, hook-deployment, runbook) | Yes |
 | `skills/*/` | Repo-owned skill definitions | Yes |
 | `scripts/` | Utility scripts (codex orchestration, PR review, delivery scoring) | Yes |
-| `docs/adr/` | Architecture decision records (001–007) | Yes |
+| `docs/adr/` | Architecture decision records (001–008) | Yes |
 | `.claude/state/` | Hook runtime state files | Only for state/debug tasks |
 | `.opencode/` | Generated OpenCode files | No |
 

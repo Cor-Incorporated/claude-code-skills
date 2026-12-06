@@ -53,10 +53,11 @@ claude-code-skills/
 | [001](docs/adr/001-posttooluse-quality-loop.md) | PostToolUse Quality Loop | Accepted |
 | [002](docs/adr/002-pointer-design-principle.md) | CLAUDE.md Pointer Design Principle | Accepted |
 | [003](docs/adr/003-feedback-speed-hierarchy.md) | Feedback Speed Hierarchy | Accepted |
-| [004](docs/adr/004-codex-delegation-model.md) | Codex Large-Scale Delegation Model | Accepted（経路A は ADR-007 で改訂） |
+| [004](docs/adr/004-codex-delegation-model.md) | Codex Large-Scale Delegation Model | Accepted（経路A は ADR-008 で改訂） |
 | [005](docs/adr/005-plans-json-migration.md) | Plans.md → JSON Migration | Rejected |
 | [006](docs/adr/006-minimal-safety-net.md) | Minimal Safety Net — Hook Reduction | Accepted |
-| [007](docs/adr/007-second-opinion-reviewer.md) | Second-Opinion Reviewer — Fresh GLM-5.4 Read-Only Session | Accepted |
+| [007](docs/adr/007-second-opinion-reviewer.md) | Second-Opinion Reviewer | Superseded by ADR-008 |
+| [008](docs/adr/008-second-reader-by-condition.md) | Second Reader by Condition | Accepted |
 
 新しい ADR を追加するには[テンプレート](docs/adr/template.md)を使用してください。
 
@@ -97,7 +98,7 @@ Reflect (gstack)
 | スキル | 機能 | トリガー |
 |-------|------|---------|
 | `code-reviewer` | OWASP セキュリティチェック付き PR レビュー | "review this PR", "code review" |
-| `codex-review` | Codex CLI レビュー（明示的に Codex を求められたときだけ。`codex exec` 並列エキスパート）。セカンドオピニオンの指定は ADR-007 で外れた | "Codex レビュー", "Codex の意見" |
+| `codex-review` | Codex CLI レビュー（明示的に Codex を求められたときだけ。`codex exec` 並列エキスパート）。第二読者として数える条件は ADR-008 に従う。 | "Codex レビュー", "Codex の意見" |
 | `classify-review` | AI による PR レビュー severity 再分類（偽陽性フィルター） | /classify-review [PR番号] |
 | `review-loop` | CI グリーン + レビュー LGTM まで自動ループ | /review-loop |
 | `bugfix` | 根本原因分析 + 全インスタンス修正 | /bugfix [説明] |
@@ -164,11 +165,11 @@ Codex CLI (40%) — 直列実装、運用、品質監査
 
 `agent-orchestrator` スキルがチーム構成、ウェーブ実行、クロスレビューを管理します。
 
-### 委任の 3 経路（ADR-007 以降、Codex は B と C のみ）
+### 委任の 3 経路
 
-| 経路 | 用途 | コマンド |
+| 経路 | 用途 | 起こし方 |
 |------|------|---------|
-| **A: レビュー**（セカンドオピニオン） | GLM-5.4 の fresh read-only session — Codex ではなくなる | `opencode2 run --agent review --model zai-coding-plan/glm-5.4 "$(cat <prompt-file>)"` |
+| **A: レビュー**（第二読者） | 新しい読み取り専用セッション。AI が書いた変更は、書いた model と別 vendor の model が既定 | [ADR-008](docs/adr/008-second-reader-by-condition.md) の実測済みの起こし方を使う |
 | **B: ハンドオーバー** | 大規模実装（ユーザー判断が必要） | ハンドオーバードキュメント作成 → ユーザーが Codex に渡す |
 | **C: 並列実行** | 独立タスクを分離 worktree で実行 | `codex-parallel.sh` または `codex-orchestrate.sh` |
 
@@ -191,7 +192,7 @@ Codex CLI (40%) — 直列実装、運用、品質監査
 
 ## マージ安全性（GitHub 側、ローカル hook ではない）
 
-ADR-006 以前は `pr-ci-review-gate.sh` + `gate-modes/` によるマルチゲートパイプラインが `gh pr create`/`gh pr merge` をローカルでハードブロックしていました。このパイプラインは廃止されました。マージ安全性は現在、**GitHub branch protection**（required status checks、required reviews、force-push禁止）を `main`/`develop` に設定することと、通常の PR レビューワークフロー（`code-reviewer` スキル、および [ADR-007](docs/adr/007-second-opinion-reviewer.md) の GLM-5.4 読み取り専用セカンドオピニオン）の責務です。GitHub 上で branch protection が無効・誤設定の場合、ローカルのバックストップは存在しません — 詳細は [ADR-006 の Consequences](docs/adr/006-minimal-safety-net.md#consequences) を参照してください。
+ADR-006 以前は `pr-ci-review-gate.sh` + `gate-modes/` によるマルチゲートパイプラインが `gh pr create`/`gh pr merge` をローカルでハードブロックしていました。このパイプラインは廃止されました。マージ安全性は現在、**GitHub branch protection**（required status checks、required reviews、force-push禁止）を `main`/`develop` に設定することと、通常の PR レビューワークフロー（`code-reviewer` スキル、およびモデル・読み取り専用の起こし方・証跡の条件を満たす第二読者）の責務です。第二読者の条件は [ADR-008](docs/adr/008-second-reader-by-condition.md) を参照してください。GitHub 上で branch protection が無効・誤設定の場合、ローカルのバックストップは存在しません。詳細は [ADR-006 の Consequences](docs/adr/006-minimal-safety-net.md#consequences) を参照してください。
 
 
 ## 設計哲学
