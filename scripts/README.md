@@ -1,12 +1,13 @@
 # Codex CLI Scripts
 
-## 第二読者（旧経路A: レビュー）→ ADR-007
-レビュー係は Codex CLI ではなく GLM-5.4。毎回 fresh な read-only session を起動する:
-```bash
-opencode2 run --agent review --model zai-coding-plan/glm-5.4 "$(cat <prompt-file>)"
-```
-`review` agent は読み取り専用（テスト・ビルド・任意コマンドは実行できない）。prompt に diff 範囲と実装側の probe 出力を載せる（`rules/delegation.md`）。
-`codex-parallel.sh --review` は任意のユーティリティとして残るが、レビュー係の指定からは外れた（Codex を明示的に求められたときだけ使う）:
+## 第二読者（経路 A）→ ADR-008
+
+書いた model と別 vendor の model を既定とし、条件を満たす起こし方で新しい読み取り専用セッションを起動する。書き手は prompt に差分範囲・試験コマンド・生出力を載せる。起こし方と証跡の条件は [ADR-008](../docs/adr/008-second-reader-by-condition.md) を参照。
+
+レビューの集計には [`scripts/check-pr-reviews.sh`](check-pr-reviews.sh) を手動で実行する。ローカルの証跡 file を渡す `--evidence <file>` は別の変更で追加する。
+
+Codex のレビューを明示的に求められたときは、任意のユーティリティとして `codex-parallel.sh --review` を使える。
+
 ```bash
 bash ~/.claude/scripts/codex-parallel.sh --review ~/Developer/<repo> --base develop
 ```
