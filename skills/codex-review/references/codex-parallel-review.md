@@ -2,29 +2,29 @@
 
 複数のエキスパートを `codex exec --sandbox read-only` で並列呼び出しするオーケストレーション手順。
 
+> Codex のレビューを明示的に依頼されたときだけ使う。第二読者の条件は [ADR-008](../../../docs/adr/008-second-reader-by-condition.md) に従う。
+
 > **重要**: Codex MCP (`mcp__codex__*`) は使用禁止（運用ルール）。旧 `block-codex-mcp.sh` hook は `hooks/_unused/` へ退避済みで現在は発火しないため、hook 強制ではなく自己規律で遵守する。
 > Ref: delegation.md, ADR-004, Issue #72, Issue #197
 
-## 並列実行の安全性（ADR-004 との整合）
+## 並列実行の安全性（ADR-008 との整合）
 
-ADR-004「Max 1 concurrent Codex request」は **Route C（実装・workspace-write・worktree 使用）** に対するルール。
+ADR-008 では同じ作業木に書く腕は 1 本。読み取り専用の読み手は書く腕に数えない。
 
 | 項目 | Route C（実装） | 並列レビュー |
 |------|----------------|-------------|
 | sandbox | workspace-write | **read-only** |
 | worktree | 作成（コンフリクトリスク） | **不使用** |
 | ファイル書き込み | あり | **なし** |
-| ADR-004 制限 | 1並列 | **制限なし** |
+| ADR-008 の書き手上限 | 同じ作業木に 1 | 対象外 |
 
 `codex exec --sandbox read-only` は独立 API クエリとして動作し、
 worktree もファイル書き込みも行わないため並列安全。
 API レート制限を考慮し同時最大4プロセスを推奨。
 
-> **TODO**: この解釈は ADR-004 amendment で正式に明文化すべき。
-
 ## 概要
 
-Claude がオーケストレーターとして **4 つのエキスパート** を CLI 並列呼び出し。
+Codex のレビューが明示的に依頼されたら、**4 つのエキスパート**を CLI で並列に呼び出す。
 
 ```
 Claude (オーケストレーター)

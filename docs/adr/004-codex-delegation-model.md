@@ -3,7 +3,7 @@
 ## Status
 Accepted
 
-Amended 2026-11-30: route A (second-opinion review) moved from Codex CLI to a fresh GLM-5.4 read-only session; see ADR-007. Routes B and C are unchanged.
+Amended 2026-12-06: route A follows the [second-reader conditions in ADR-008](008-second-reader-by-condition.md) (writer concurrency amended by ADR-008).
 
 ## Date
 2026-03-23
@@ -36,7 +36,7 @@ Codex (large-scale implementation)
         ↓
 Claude Code (quality gate) ← MANDATORY
   ├─ PostToolUse Quality Loop (lint the diff)
-  ├─ code-reviewer + Codex CLI review
+  ├─ code-reviewer + second reader (ADR-008)
   ├─ Run change-related tests
   └─ Quality OK → create PR
 ```
@@ -44,7 +44,7 @@ Claude Code (quality gate) ← MANDATORY
 ### Redefinition of "1 Task Limit"
 
 - **Old**: Only small single tasks. Large work uses Agent Team.
-- **New**: Send as "one request" regardless of size. Internal splitting is Codex's autonomous decision. Max 1 concurrent Codex request from Claude Code.
+- **New**: Send as "one request" regardless of size. Internal splitting is Codex's autonomous decision. [ADR-008 limits writers](008-second-reader-by-condition.md#writer-concurrency-and-enforcement) to one at a time per repository worktree and excludes read-only readers from that limit.
 
 ### Codex Prompt Design
 

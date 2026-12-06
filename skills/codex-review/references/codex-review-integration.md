@@ -2,6 +2,8 @@
 
 `codex exec --sandbox read-only` を使用したレビュー実行手順。
 
+> Codex のレビューを明示的に依頼されたときだけ使う。第二読者の条件は [ADR-008](../../../docs/adr/008-second-reader-by-condition.md) に従う。
+
 > **重要**: Codex MCP (`mcp__codex__*`) は使用禁止（運用ルール）。旧 `block-codex-mcp.sh` hook は `hooks/_unused/` へ退避済みで現在は発火しないため、この禁止は hook 強制ではなく自己規律で遵守する。
 > Ref: delegation.md, ADR-004, Issue #72, Issue #197
 
@@ -9,7 +11,7 @@
 
 ## 実行方法
 
-全てのレビューは `codex exec --sandbox read-only` で統一。
+明示的に依頼された Codex のレビューは `codex exec --sandbox read-only` で実行する。
 
 ### 単発レビュー
 
@@ -43,7 +45,7 @@ wait
 ### /harness-review 経由
 
 ```
-/harness-review → codex.enabled=true → codex exec 自動実行 → 結果統合
+Codex のレビューを明示的に依頼 → /harness-review で codex.enabled=true を確認 → codex exec → 結果統合
 ```
 
 ---

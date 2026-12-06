@@ -23,10 +23,11 @@
 | 001 | PostToolUse Quality Loop | Accepted | 2026-03-23 |
 | 002 | CLAUDE.md/rules Pointer Design Principle | Accepted | 2026-03-23 |
 | 003 | Feedback Speed Hierarchy | Accepted | 2026-03-23 |
-| 004 | Codex Large-Scale Delegation Model | Accepted (route A amended by ADR-007) | 2026-03-23 |
+| 004 | Codex Large-Scale Delegation Model | Accepted (route A amended by ADR-008) | 2026-03-23 |
 | 005 | Plans.md JSON移行検討 | Rejected | 2026-03-23 |
 | 006 | Minimal Safety Net — Hook Reduction | Accepted | 2026-07-10 |
-| 007 | Second-Opinion Reviewer — Fresh GLM-5.4 Read-Only Session | Accepted | 2026-11-30 |
+| 007 | Second-Opinion Reviewer — Fresh GLM-5.4 Read-Only Session | Superseded by ADR-008 | 2026-11-30 |
+| [008](008-second-reader-by-condition.md) | Second Reader by Condition | Accepted | 2026-12-06 |
 
 ## Reference
 
