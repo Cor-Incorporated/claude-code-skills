@@ -246,9 +246,7 @@ fi
 
 STALE=false
 if [ -n "$STALE_WARNING" ]; then STALE=true; fi
-EVIDENCE_FD=1
-if $JSON_OUTPUT; then EVIDENCE_FD=3; fi
-if command -v python3 >/dev/null 2>&1; then
+format_evidence() {
     python3 -I -c '
 import json, sys
 
@@ -288,21 +286,41 @@ else:
         "pr=$PR_NUMBER" "repo=$REPO" "head=$LATEST_SHA" "head_sha=$HEAD_SHA" \
         "latest_push=$LATEST_PUSH_TIME" "latest_only=$LATEST_ONLY" "must_fix=$MUST_FIX" \
         "should_fix=$SHOULD_FIX" "inline=$INLINE_COUNT" "summaries=$ISSUE_COMMENTS" \
-        "stale=$STALE" >&"$EVIDENCE_FD" || note_evidence_error "could not format the evidence result"
-elif $JSON_OUTPUT; then
+        "stale=$STALE"
+}
+
+FORMAT_RC=0
+if command -v python3 >/dev/null 2>&1; then
+    FORMAT_ERROR="could not format the evidence result"
+    FALLBACK_EVIDENCE_ERROR="$FORMAT_ERROR"
+    if $JSON_OUTPUT; then
+        # Publish the document only if formatting succeeded.
+        FORMATTED_EVIDENCE=$(format_evidence) && printf '%s\n' "$FORMATTED_EVIDENCE" >&3 || FORMAT_RC=$?
+    else
+        format_evidence || FORMAT_RC=$?
+    fi
+    [ "$FORMAT_RC" -eq 0 ] || note_evidence_error "could not format the evidence result"
+else
+    FORMAT_ERROR="python3 is required for --json"
+    FALLBACK_EVIDENCE_ERROR="python3 is missing"
+    FORMAT_RC=1
+fi
+
+if [ "$FORMAT_RC" -ne 0 ] && $JSON_OUTPUT; then
     if ! jq -n --arg pr "$PR_NUMBER" --arg repo "$REPO" --arg head "$LATEST_SHA" \
         --arg head_sha "$HEAD_SHA" --arg latest_push "$LATEST_PUSH_TIME" \
         --argjson latest_only "$LATEST_ONLY" --argjson stale "$STALE" \
         --argjson must_fix "$MUST_FIX" --argjson should_fix "$SHOULD_FIX" \
         --argjson inline "$INLINE_COUNT" --argjson summaries "$ISSUE_COMMENTS" \
-        --arg error "$EVIDENCE_ERROR" '
+        --arg format_error "$FORMAT_ERROR" --arg error "$EVIDENCE_ERROR" '
         {$pr, $repo, $head, $head_sha, $latest_push, $latest_only, $stale,
-         $must_fix, $should_fix, $inline, $summaries, error: "python3 is required for --json",
+         $must_fix, $should_fix, $inline, $summaries, error: $format_error,
          review_evidence: {counted: 0, rejected: 0, blocks: [], incomplete: true, $error}}
         ' >&3; then
-        printf '%s\n' '{"error":"python3 is required for --json","review_evidence":{"error":"python3 is missing","counted":0,"rejected":0,"blocks":[],"incomplete":true}}' >&3
+        printf '{"error":"%s","review_evidence":{"error":"%s","counted":0,"rejected":0,"blocks":[],"incomplete":true}}\n' \
+            "$FORMAT_ERROR" "$FALLBACK_EVIDENCE_ERROR" >&3
     fi
-else
+elif [ "$FORMAT_RC" -ne 0 ]; then
     printf '  review-evidence counted=0 rejected=0 incomplete=1\n'
 fi
 
