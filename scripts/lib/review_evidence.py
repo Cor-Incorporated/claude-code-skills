@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Count Review-Evidence v1 blocks that are a review by another vendor or model.
 
-    python3 -I review_evidence.py --head <40 lowercase hex> [--evidence FILE]... [--json] [< text]
+    python3 -I review_evidence.py --head <40 lowercase hex> [--evidence FILE]...
+        [--bodies-json FILE] [--json] [< text]
 
-The text on stdin is zero or more comments joined as they are; each --evidence FILE
-holds more of the same text and is read in addition to stdin. Nothing is fetched.
+Stdin and each --evidence FILE are each one comment. Each string in the JSON array
+from --bodies-json FILE is another comment. Blocks never span comments. Both file
+options accept regular files up to 1 MiB. Nothing is fetched.
 A block starts at a line whose key is ``Review-Evidence`` and is that line plus the
 consecutive lines whose key is one of ``KEYS``. A blank line, a line with any other
 key, or the end of the text ends it. Every block prints one line, ``counted:`` or
@@ -17,12 +19,13 @@ A block counts when all of these hold:
   - Reviewed-Head is 40 lowercase hex characters and equals --head exactly
   - Reviewer-Tool is codex, opencode or claude-code and Read-Only is the value
     of that tool
-  - Author-Model is human; or the vendor of the reviewer differs from the vendor
-    of the author; or both vendors are the same, the models differ and
-    Same-Vendor-Reason is not empty. Author-Model unknown, and an author or a
-    reviewer of an unknown vendor, never count. The vendor is read from the
-    start of the model name, case-insensitively, once the part before the first
-    slash is removed (``VENDORS``).
+  - Model names contain no whitespace after removing the provider prefix.
+    Vendor detection and model comparison use casefold on the resulting names.
+  - Author-Model human counts with any reviewer vendor, including unknown.
+    For a model author, both vendors must be known. Different vendors count.
+    同じ vendor の別 model への fallback は、Claude Code の subagent 以外の起こし方で。
+    A same-vendor fallback requires different models and a non-empty
+    Same-Vendor-Reason, and uses a Reviewer-Tool other than claude-code.
 
 Reviewed-At and Findings are checked for presence only, not for format.
 
@@ -31,7 +34,9 @@ Exit codes: 0 at least one block counted, 2 bad input, 3 no block counted.
 
 import argparse
 import json
+import os
 import re
+import stat
 import sys
 
 MANDATORY_KEYS = (
@@ -68,28 +73,40 @@ VENDORS = (
 )
 HEAD_SHA = re.compile(r"[0-9a-f]{40}")
 KEY_LINE = re.compile(r"[ \t]*([A-Za-z][A-Za-z0-9-]*)[ \t]*:[ \t]*(.*?)[ \t]*")
+LINE_BREAK = re.compile(r"\r\n?|\n")
 SHOW_LIMIT = 60
+EVIDENCE_LIMIT = 1 << 20
 
 
 class InputError(Exception):
     """The caller's input is wrong: exit 2."""
 
+    def __init__(self, message, *, refused_path=None):
+        super().__init__(message)
+        self.refused_path = refused_path
+
 
 def show(value):
-    """A value as it goes into a reason: whole when short, cut with ... when long."""
+    """Display a short value on a single line in a reason."""
     value = str(value)
-    return value if len(value) <= SHOW_LIMIT else value[:SHOW_LIMIT] + "..."
+    if len(value) > SHOW_LIMIT:
+        value = value[:SHOW_LIMIT] + "..."
+    return value if "".join(value.splitlines()) == value else repr(value)
 
 
 def model_name(model):
     """The model name without the provider prefix (everything before the first slash)."""
-    model = model.strip()
     return model.split("/", 1)[1] if "/" in model else model
+
+
+def whitespace_in(name):
+    """The first whitespace character in a model name, if any."""
+    return next((character for character in name if character.isspace()), None)
 
 
 def vendor_of(model):
     """The vendor guessed from the start of the model name; unknown when no prefix fits."""
-    name = model_name(model).lower()
+    name = model_name(model).casefold()
     for prefix, vendor in VENDORS:
         if name.startswith(prefix):
             return vendor
@@ -99,7 +116,7 @@ def vendor_of(model):
 def blocks_in(text, source):
     """Yield one dict per block in text: where it starts, its keys, repeated keys."""
     block = None
-    for number, line in enumerate(text.splitlines(), start=1):
+    for number, line in enumerate(LINE_BREAK.split(text), start=1):
         match = KEY_LINE.fullmatch(line)
         key = match.group(1) if match else None
         if key == START_KEY:
@@ -136,7 +153,7 @@ def evaluate(block, head):
         "read_only": keys.get("Read-Only", ""),
     }
     version = keys.get(START_KEY, "")
-    if version != VERSION:
+    if version.strip() and version != VERSION:
         reason = "Review-Evidence %s is not %s" % (show(version), VERSION)
         return "rejected", reason, seen
     if block["repeated"]:
@@ -144,7 +161,7 @@ def evaluate(block, head):
     missing = [key for key in MANDATORY_KEYS if key not in keys]
     if missing:
         return "rejected", "missing keys: %s" % ", ".join(missing), seen
-    empty = [key for key in MANDATORY_KEYS if not keys[key]]
+    empty = [key for key in MANDATORY_KEYS if not keys[key].strip()]
     if empty:
         return "rejected", "empty keys: %s" % ", ".join(empty), seen
     head_seen = keys["Reviewed-Head"]
@@ -168,12 +185,18 @@ def evaluate(block, head):
 def judge(keys, seen):
     """The vendor and model rule for a block whose form is complete and head matches."""
     author, reviewer = keys["Author-Model"], keys["Reviewer-Model"]
+    for key, model in (("Reviewer-Model", reviewer), ("Author-Model", author)):
+        name = model_name(model)
+        space = whitespace_in(name)
+        if space is not None:
+            reason = "%s %s has whitespace in the model name (U+%04X)"
+            return "rejected", reason % (key, show(model), ord(space)), seen
     reviewer_seen, author_seen = show(reviewer), show(author)
     reviewer_vendor = vendor_of(reviewer)
-    if author.lower() == "human":
+    if author.casefold() == "human":
         reason = "Author-Model is human, so reviewer %s (%s) counts whatever its vendor"
         return "counted", reason % (reviewer_seen, reviewer_vendor), seen
-    if author.lower() == "unknown":
+    if author.casefold() == "unknown":
         return "rejected", "Author-Model is unknown", seen
     if reviewer_vendor == "unknown":
         reason = "Reviewer-Model %s has an unknown vendor" % reviewer_seen
@@ -186,27 +209,63 @@ def judge(keys, seen):
         reason = "vendors differ: reviewer %s, %s" % (reviewer_seen, reviewer_vendor)
         reason += ", author %s, %s" % (author_seen, author_vendor)
         return "counted", reason, seen
-    if model_name(reviewer).lower() == model_name(author).lower():
+    if model_name(reviewer).casefold() == model_name(author).casefold():
         reason = "reviewer %s is the author's model %s (%s, provider prefixes removed)"
         reason += "; a model is not its own reviewer"
         return "rejected", reason % (reviewer_seen, author_seen, reviewer_vendor), seen
     models = "%s vs %s" % (reviewer_seen, author_seen)
-    if not keys.get("Same-Vendor-Reason", ""):
+    if not keys.get("Same-Vendor-Reason", "").strip():
         reason = "same vendor %s, models differ (%s), but Same-Vendor-Reason is empty"
         return "rejected", reason % (reviewer_vendor, models), seen
     reason = "same vendor %s, models differ (%s), Same-Vendor-Reason is given"
+    if keys["Reviewer-Tool"] == "claude-code":
+        reason += ", but claude-code is a Claude Code subagent"
+        return "rejected", reason % (reviewer_vendor, models), seen
     return "counted", reason % (reviewer_vendor, models), seen
 
 
-def read_text(path):
-    """The text of an evidence file; unreadable bytes become U+FFFD, an unreadable file exit 2."""
+def check_file(status, path, option):
+    """Refuse any input that is not a regular file of at most 1 MiB."""
+    if not stat.S_ISREG(status.st_mode):
+        raise InputError("%s %s is not a regular file" % (option, path), refused_path=path)
+    if status.st_size > EVIDENCE_LIMIT:
+        reason = "%s %s is larger than 1 MiB (%d bytes)" % (option, path, status.st_size)
+        raise InputError(reason, refused_path=path)
+
+
+def read_file(path, option):
+    """Read an input file after checking its type and size."""
     try:
-        with open(path, "rb") as handle:
-            return handle.read().decode("utf-8", "replace")
+        check_file(os.stat(path), path, option)
+        # Keep a FIFO swapped in after stat from blocking open, then verify the open file.
+        with open(
+            path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NONBLOCK)
+        ) as handle:
+            check_file(os.fstat(handle.fileno()), path, option)
+            data = handle.read(EVIDENCE_LIMIT + 1)
     except OSError as error:
         raise InputError(
-            "cannot read --evidence %s: %s" % (path, error.strerror or error)
-        )
+            "cannot read %s %s: %s" % (option, path, error.strerror or error)
+        ) from error
+    if len(data) > EVIDENCE_LIMIT:
+        reason = "%s %s grew beyond 1 MiB while reading" % (option, path)
+        raise InputError(reason, refused_path=path)
+    return data
+
+
+def body_sources(path):
+    """Read the array of comment bodies and give each body its own source label."""
+    data = read_file(path, "--bodies-json")
+    try:
+        bodies = json.loads(data)
+    except (ValueError, RecursionError) as error:
+        raise InputError("--bodies-json %s is not JSON: %s" % (path, error)) from error
+    if not isinstance(bodies, list):
+        raise InputError("--bodies-json %s is not a JSON array" % path)
+    for index, body in enumerate(bodies):
+        if not isinstance(body, str):
+            raise InputError("--bodies-json %s: element %d is not a string" % (path, index))
+    return [("%s[%d]" % (path, index), body) for index, body in enumerate(bodies)]
 
 
 def stdin_text():
@@ -216,12 +275,14 @@ def stdin_text():
     return sys.stdin.buffer.read().decode("utf-8", "replace")
 
 
-def fail(message, as_json):
+def fail(message, as_json, *, refused_path=None):
     """Print the input error in the chosen format and return exit code 2."""
     if as_json:
         report = {"error": message, "counted": None, "rejected": None, "blocks": []}
         print(json.dumps(report, sort_keys=True))
-    else:
+    if refused_path is not None:
+        print("review-evidence: refused %s: %s" % (refused_path, message), file=sys.stderr)
+    elif not as_json:
         print("review-evidence error: %s" % message, file=sys.stderr)
     return 2
 
@@ -255,7 +316,7 @@ def report(results, as_json):
 
 
 def parse_args(argv):
-    """The command line: --head is required, --evidence repeats, --json switches the format."""
+    """Parse the head, comment sources and report format."""
     parser = argparse.ArgumentParser(
         prog="review_evidence.py",
         description="Count Review-Evidence v1 blocks by vendor and model rules.",
@@ -271,7 +332,12 @@ def parse_args(argv):
         action="append",
         default=[],
         metavar="FILE",
-        help="a text file that may hold blocks; repeatable",
+        help="a text file containing one comment; repeatable",
+    )
+    parser.add_argument(
+        "--bodies-json",
+        metavar="FILE",
+        help="a JSON array of comment body strings",
     )
     parser.add_argument(
         "--json", action="store_true", help="print one JSON object instead of lines"
@@ -289,7 +355,12 @@ def main(argv):
         reason = "--head must be 40 lowercase hex characters, got %s" % show(args.head)
         return fail(reason, args.json)
     sources = [("stdin", stdin_text())]
-    sources += [(path, read_text(path)) for path in args.evidence]
+    sources += [
+        (path, read_file(path, "--evidence").decode("utf-8", "replace"))
+        for path in args.evidence
+    ]
+    if args.bodies_json is not None:
+        sources += body_sources(args.bodies_json)
     results = []
     for source, text in sources:
         for block in blocks_in(text, source):
@@ -302,4 +373,4 @@ if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
     except InputError as error:
-        sys.exit(fail(str(error), "--json" in sys.argv[1:]))
+        sys.exit(fail(str(error), "--json" in sys.argv[1:], refused_path=error.refused_path))
