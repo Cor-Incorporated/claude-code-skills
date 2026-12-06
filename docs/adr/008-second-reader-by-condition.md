@@ -12,9 +12,10 @@ Accepted
 read-only session for the second reader. Route A needs a second model's
 judgment and a measured read-only launch method. The author's test results
 and raw probe outputs remain the evidence for claims about behavior.
-In a public repository, anyone reading the pull request must be able to see
-that the second reader was a different model, without the exact versions or
-plan names of the tools involved.
+What a pull request shows about the reader depends on the repository: a
+private repository records everything; a public tooling repository shows the
+reader's vendor and model family; a public repository that does not record
+tool attribution shows only that a separate reader read the head.
 
 ## Decision
 
@@ -96,15 +97,20 @@ Same-Vendor-Reason: <one line for a same-vendor fallback>
 [handover review record](../../skills/handover/common-clauses.md).
 Review the new head after a push and record its SHA.
 
-Post the Review-Evidence block with the review text (findings and
-questions) as a PR comment. In a public repository, write `Reviewer-Model`
-and `Author-Model` as the model family without version or plan names (for
-example `glm`, `gpt`, `claude`), so the vendor stays visible on the pull
-request; keep the exact names in a local evidence file. A same-vendor
-fallback compares two models of one family, so in a public repository its
-full record stays in the local evidence file and the PR comment says that it
-is a same-vendor read. In a private repository, the PR comment may contain
-the full block.
+Post the review text (findings and questions) as a PR comment, with the
+record that fits the repository:
+
+| Repository | On the pull request | Full Review-Evidence block |
+| --- | --- | --- |
+| Private | the full block | on the pull request |
+| Public tooling repository (this repository, the OpenCode fork, the CLI) | the block with `Reviewer-Model` and `Author-Model` written as the model family, without version or plan names (for example `glm`, `gpt`, `claude`) | a private evidence ledger |
+| Public repository that does not record tool attribution (the company site, the site builder, the product site) | `Reviewed-Head`, `Findings`, the statement that a separate reader read the head, and the id of the record in the private evidence ledger; no tool, vendor or model name | a private evidence ledger |
+
+A same-vendor fallback compares two models of one family, so outside a
+private repository its full record stays in the private evidence ledger and
+the PR comment says that it is a same-vendor read. The counting script reads
+the block from the pull request and the private ledger through
+`--evidence <file>`.
 
 ### Writer concurrency and enforcement
 
@@ -133,9 +139,9 @@ Review-Evidence v1 block to the script.
   produce correlated misses and cannot establish independence. Objective
   evidence comes from tests that fail when the defect is present and the
   raw output of measured probes.
-- Public PR comments show the review text, the reader's vendor and model
-  family, the reviewed commit and the finding counts; exact model names stay
-  in a local file.
+- What a pull request shows depends on the repository (see the table);
+  exact model names outside private repositories stay in the private
+  evidence ledger.
 - The decision adds no hooks or required checks. The existing CI loop over
   `tests/test-*.sh` runs [`tests/test-adr008-reader-table-link.sh`](../../tests/test-adr008-reader-table-link.sh)
   to check that the declarations in this ADR and the delegation rules agree.

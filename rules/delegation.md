@@ -145,7 +145,7 @@ Findings: critical=<n> high=<n> medium=<n> low=<n>
 Same-Vendor-Reason: <同じ vendor に切り替えた理由を 1 行>
 ```
 
-push 後は新しい head を読み直す。証跡の塊は査読の本文（指摘と質問）と一緒に PR comment に書く。公開 repository では `Reviewer-Model`・`Author-Model` を版や契約の名前を除いた model の系統（例 `glm`・`gpt`・`claude`）で書き、正確な名前はローカルの証跡 file に残す。同じ vendor の fallback は公開の PR comment では「同じ vendor の読み」とだけ書き、塊の全体はローカルの証跡 file に残す。非公開 repository の PR comment には塊の全体を書いてよい。
+push 後は新しい head を読み直す。査読の本文（指摘と質問）は PR comment に書き、証跡は repository の種類で書き分ける（ADR-008 の表）: 非公開 = 塊の全体を PR に。公開の道具の repository（claude-code-skills・opencode・grift-cli）= 塊を PR に書き、`Reviewer-Model`・`Author-Model` は版や契約の名前を除いた系統（例 `glm`・`gpt`・`claude`）。全体は非公開の証跡の台帳に。道具の印を付けない公開の repository（corsweb2024・cloudia・griftai）= PR には `Reviewed-Head`・`Findings`・別の読み手が読んだ事・台帳の記録の id だけ。道具・会社・model の名前は書かない。同じ vendor の fallback は、非公開以外では PR に「同じ vendor の読み」とだけ書き、全体は台帳に。
 
 集計には [`scripts/check-pr-reviews.sh`](../scripts/check-pr-reviews.sh) を手動で実行する。ローカルの証跡 file を渡す `--evidence <file>` は別の変更で追加する。
 
