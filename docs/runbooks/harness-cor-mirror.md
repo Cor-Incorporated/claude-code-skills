@@ -1,4 +1,4 @@
-# harness plugin を Cor mirror (5.16.0-cor.1) に切り替える
+# harness plugin を Cor mirror (5.16.0-cor.N) に切り替える
 
 **人間ゲート**: 床規則の本番配備。寺田が実行する（2026-10-31 統括の指示）。
 起点: aidd-governance#230（egress 床の誤検知率 75 %）、ADR-014。設計は
@@ -11,7 +11,7 @@ Cor-Incorporated/claude-code-harness の `docs/runtime-floor-egress-allowlist.md
 | marketplace の取得元 | `github` `Chachamaru127/claude-code-harness` | `github` `Cor-Incorporated/claude-code-harness`（private、既定 branch `cor`） |
 | marketplace 名 | `claude-code-harness-marketplace` | 同じ（変えない） |
 | plugin id | `harness@claude-code-harness-marketplace` | 同じ。settings.json の `enabledPlugins` は変わらない |
-| 版 / gitCommitSha | `5.16.0` / `c2304c325d4432f51d632e0586d886767b0f41ea` | `5.16.0-cor.1` / `e74049c061dc63b7160c161a410ece7ff93ed175`（mirror #3 の merge。#2・#3 は docs だけで、binary は #1 の merge a2e2a31b と同じ） |
+| 版 / gitCommitSha | `5.16.0` / `c2304c325d4432f51d632e0586d886767b0f41ea` | 宣言の `egress.requires_enforcer` / `egress.requires_commit`（2026-12-06 の宣言では `5.16.0-cor.2` / `908498863ca6ebe1a2b5150f1c84d173993ab8bf`。2026-10-31 の初回は `5.16.0-cor.1` / `e74049c061dc63b7160c161a410ece7ff93ed175`） |
 | egress の宣言 env | なし | `HARNESS_RUNTIME_FLOOR_EGRESS_ALLOW` / `HARNESS_RUNTIME_FLOOR_EGRESS_READ_ALLOW`（claude-code-skills の settings.json が配る） |
 
 現在値は次で確かめる:
@@ -26,7 +26,11 @@ python3 -c 'import json,os;print(json.load(open(os.path.expanduser("~/.claude/pl
 
 ## 前提（両方そろってから始める）
 
-1. mirror の `cor` の版が `5.16.0-cor.1` で、先頭が `e74049c0…`（2026-10-31T07:10:08Z に merge 済み。claude-code-skills の `config/runtime-floor-allowlist.json` の `egress.requires_commit`）。
+1. mirror の `cor` の版と先頭の sha が、claude-code-skills の `config/runtime-floor-allowlist.json` の `egress.requires_enforcer` と `egress.requires_commit` に一致する（2026-12-06 の宣言では `5.16.0-cor.2` と `908498863ca6ebe1a2b5150f1c84d173993ab8bf`。2026-10-31 の初回の切り替えは `5.16.0-cor.1` と `e74049c0…`）。宣言の値は、claude-code-skills の checkout の root で次で読む:
+
+   ```bash
+   python3 -c 'import json;d=json.load(open("config/runtime-floor-allowlist.json"))["egress"];print(d["requires_enforcer"],d["requires_commit"])'
+   ```
 
    ```bash
    gh api 'repos/Cor-Incorporated/claude-code-harness/contents/VERSION?ref=cor' --jq .content | base64 -d
@@ -36,7 +40,7 @@ python3 -c 'import json,os;print(json.load(open(os.path.expanduser("~/.claude/pl
    gh api repos/Cor-Incorporated/claude-code-harness/branches/cor --jq .commit.sha
    ```
 
-   版が `5.16.0-cor.1` でなければ止める。先頭の sha が `e74049c0…` と違えば、mirror に後から入った変更がある（`COR-PATCHES.md` を見てから進む）。
+   版が宣言の `requires_enforcer` でなければ止める。先頭の sha が宣言の `requires_commit` と違えば、mirror に宣言より後の変更がある（`COR-PATCHES.md` を見て、宣言を見直す PR を先に通してから進む）。
    URL は引用符で囲む（zsh は `?` を glob として展開し、`no matches found` で止まる）。
 
 2. claude-code-skills の Cor-Incorporated/claude-code-skills#456（egress の宣言と settings.json env）と #457（F8 opt-out）が develop に merge 済みで、共有 checkout で `setup.sh` を流してある。merge と `setup.sh` はエージェントが済ませてから、この手順書を渡す（統括の指示）。済んでいなければ、共有 checkout で次の 3 つを実行する:
@@ -124,13 +128,13 @@ hook は起動時の plugin パスで動く。走っているセッションは 
 python3 -c 'import json,os;d=json.load(open(os.path.expanduser("~/.claude/plugins/installed_plugins.json")));print([(e["version"],e["gitCommitSha"][:8]) for e in d["plugins"]["harness@claude-code-harness-marketplace"]])'
 ```
 
-`[('5.16.0-cor.1', 'e74049c0')]` であること（2026-10-31 16:17 の隔離リハーサルの値）。
+版と sha の先頭 8 文字が、前提 1 で読んだ宣言の `requires_enforcer` と `requires_commit` に一致すること（2026-12-06 の宣言では `[('5.16.0-cor.2', '90849886')]`。2026-10-31 16:17 の隔離リハーサルの値は `[('5.16.0-cor.1', 'e74049c0')]`）。
 
 ```bash
 cd ~/Developer/claude-code-skills && bash tests/test-runtime-floor-allowlist.sh | tail -2
 ```
 
-`pass=71 fail=0 skip=0`（2026-10-31 16:08 JST に mirror の build で実測。binary は e74049c0 と同じ）。テストは `installed_plugins.json` の installPath の enforcer を使い、その `gitCommitSha` が宣言の `egress.requires_commit` と同じことも確かめる。`skip=1` なら、installed はまだ 5.16.0。
+`fail=0 skip=0` であること（2026-12-06 に 5.16.0-cor.2 で `pass=87 fail=0 skip=0`。2026-10-31 16:08 JST の初回は `pass=71 fail=0 skip=0`）。テストは `installed_plugins.json` の installPath の enforcer を使い、その `gitCommitSha` が宣言の `egress.requires_commit` と同じことも確かめる。`skip` か `fail` が 1 以上なら、installed の版か sha が宣言と違う（上の確認と前提 1 を見る）。
 
 ```bash
 cd ~/Developer/claude-code-skills && bash tests/test-auto-broadcast-optout.sh | tail -2
@@ -202,7 +206,7 @@ settings.json の egress env は 5.16.0 では読まれないので、外さな�
 |---|---|---|
 | `marketplace add` が `Original error: Cloning into …` で失敗し、続く install が `Plugin "harness" not found in marketplace` | clone の一時的な失敗（2026-10-31 15:24 の隔離リハーサルで、戻す側の add に 1 回起きた。再実行で成功） | 同じ `add` を再実行してから `install`。remove の後なので、成功するまで新しいセッションを始めない |
 | `marketplace add` が認証で失敗 | private repo を読めない | `gh auth status` と `ssh -T git@github.com` で Cor-Incorporated の読み取り権限を確かめる。直らなければ「戻す」の add / install を実行する |
-| install 後の版が `5.16.0` | `cor` が `5.16.0-cor.1` でない（前提 1） | 前提 1 を確かめてから `claude plugin update harness@claude-code-harness-marketplace` |
+| install 後の版が宣言の `requires_enforcer` と違う | `cor` の版が宣言と違う（前提 1） | 前提 1 を確かめてから `claude plugin update harness@claude-code-harness-marketplace` |
 | 前提 2 の確認が `[False, False]` | 共有 checkout が #456 より前（宣言に `internal.env` が無い）か、`setup.sh` をまだ流していない | 前提 2 の 3 つのコマンドを実行してから、もう一度確かめる |
 | リンクテストが `L3 requires_commit: declared=... installed gitCommitSha=...` で落ちる | `cor` に、宣言の pin より後の commit が入った（VERSION が同じでも中身が違いうる） | 進めない。`COR-PATCHES.md` と `git log <pin>..origin/cor` で何が入ったかを見て、claude-code-skills の `egress.requires_commit` を PR で更新するか、戻す |
 | リンクテストが `L1 egress.internal: declared=... settings.json=...` で落ちる | **repo の** settings.json の値が宣言と違う（L1 は repo 側を比べる） | 両方の値が出ているので、repo の settings.json を宣言の値に直す（PR で）。live 側の確認は前提 2 のコマンド |
