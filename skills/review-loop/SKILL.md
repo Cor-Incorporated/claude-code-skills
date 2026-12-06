@@ -68,6 +68,10 @@ bash ~/.claude/scripts/check-pr-reviews.sh {PR_NUMBER}
 2. `gh api repos/{owner}/{repo}/pulls/{pr}/comments` — インラインコメント
 3. `gh api repos/{owner}/{repo}/issues/{pr}/comments` — レビューサマリ（issue comments）
 
+4. Review-Evidence v1 の塊（投稿者を問わない）。公開 repository では塊を PR comment に書かないので、ローカルの証跡 file を `--evidence <file>`（何回でも）で渡す:
+   `bash ~/.claude/scripts/check-pr-reviews.sh {PR_NUMBER} --evidence <file>`
+   出力の `review-evidence counted=<n> rejected=<m>` が、第二読者の条件（書いた model と別 vendor・書けない起こし方・PR の head と一致）を満たした件数。形と条件は `docs/adr/008-second-reader-by-condition.md`。
+
 **重要**: `/issues/{pr}/comments` のレビューサマリを見落とさないこと！
 claude-review は以下の3つの方法でコメントを残す:
 - レビューbody（空のことが多い）
