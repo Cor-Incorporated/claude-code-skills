@@ -1,7 +1,7 @@
 # ADR-007: Second-Opinion Reviewer — Fresh GLM-5.4 Read-Only Session
 
 ## Status
-Accepted
+Superseded by ADR-008
 
 ## Date
 2026-11-30

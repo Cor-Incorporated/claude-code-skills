@@ -1,6 +1,6 @@
 ---
 name: codex-review
-description: "Codex CLI にレビューを依頼する（明示的に Codex を求められたときだけ）。AI同士の忖度なしガチレビュー。既定のセカンドオピニオン（旧経路A）は ADR-007 で GLM-5.4 の読み取り専用セッションに移った（rules/delegation.md）。Use when user mentions 'Codex レビュー', 'Codex の意見', 'Codex でレビュー'. Do NOT load for: 'セカンドオピニオン'（既定は GLM-5.4 第二読者）, 'Codex に実装させて', 'Codex Worker', 'Codex に作らせて', '実装を依頼'."
+description: "Codex CLI にレビューを依頼する（明示的に Codex を求められたときだけ）。第二読者の条件は ADR-008 と rules/delegation.md に従う。Use when user mentions 'Codex レビュー', 'Codex の意見', 'Codex でレビュー'. Do NOT load for: 'セカンドオピニオン'（Codex の明示指定がない場合）, 'Codex に実装させて', 'Codex Worker', 'Codex に作らせて', '実装を依頼'."
 allowed-tools: ["Bash", "Read"]
 argument-hint: "[code|plan|scope]"
 ---
@@ -9,9 +9,7 @@ argument-hint: "[code|plan|scope]"
 
 OpenAI Codex CLI を使用して、明示的に Codex が指定されたときにコードレビューを行うスキル。
 
-> **2026-11-30 ADR-007**: レビュー係（第二読者・旧経路A）は Codex CLI から GLM-5.4 の fresh read-only session に移った。
-> 起動は `opencode2 run --agent review --model zai-coding-plan/glm-5.4 "$(cat <prompt-file>)"`（`rules/delegation.md`、`docs/adr/007-second-opinion-reviewer.md`）。
-> このスキルは Codex を明示的に求められたときだけ使う。
+> このスキルは Codex のレビューを明示的に求められたときだけ使う。第二読者として数える場合は、モデル・起こし方・証跡・prompt を [ADR-008](../../docs/adr/008-second-reader-by-condition.md) に従わせる。
 
 > **重要**: Codex MCP (`mcp__codex__*`) は使用禁止（delegation.md / Issue #72）。
 > 全ての Codex 呼び出しは `codex exec --sandbox read-only` で行う。
@@ -25,9 +23,7 @@ OpenAI Codex CLI を使用して、明示的に Codex が指定されたとき�
 
 ## 実行方法（統一: `codex exec --sandbox read-only`）
 
-全てのレビューは `codex exec --sandbox read-only` で実行する。
-`codex-parallel.sh --review`（旧 Route A。ADR-007 以降はレビュー係の指定外）も内部的に同じ CLI を呼ぶため、
-直接 `codex exec` を使用することでシンプルに統一。
+Codex のレビューを明示的に依頼されたら、`codex exec --sandbox read-only` で実行する。
 
 ### 単発レビュー
 
@@ -82,13 +78,10 @@ review:
 
 ## 注意事項
 
-### 並列実行と ADR-004 の整合
+### 並列実行と ADR-008 の整合
 
-ADR-004「Max 1 concurrent Codex request」は Route C（実装・workspace-write）に対するルール。
-`--sandbox read-only` レビューは worktree 不使用・ファイル書き込みなしのため並列安全。
+[ADR-004 の並列上限](../../docs/adr/004-codex-delegation-model.md#redefinition-of-1-task-limit)は ADR-008 に従い、同じ作業木に書く腕を 1 つに限る。`--sandbox read-only` の読み手は書く腕に数えない。
 詳細は [references/codex-parallel-review.md](references/codex-parallel-review.md) を参照。
-
-> **TODO**: この解釈は ADR-004 の amendment で正式に明文化すべき。
 
 ### 発火検証結果（2026-03-29、履歴）
 
@@ -108,6 +101,6 @@ ADR-004「Max 1 concurrent Codex request」は Route C（実装・workspace-writ
 ## 参考資料
 
 - ADR-004: Codex大規模委任モデル (`docs/adr/004-codex-delegation-model.md`)
-- ADR-007: 第二読者（GLM-5.4 読み取り専用セッション）(`docs/adr/007-second-opinion-reviewer.md`)
+- [ADR-008](../../docs/adr/008-second-reader-by-condition.md) — 第二読者の条件
 - delegation.md: Codex CLI 経路 (`rules/delegation.md`)
 - block-codex-mcp.sh: 旧 MCP ブロック hook（`hooks/_unused/block-codex-mcp.sh` へ退避済み、現在は未登録・不発火）
