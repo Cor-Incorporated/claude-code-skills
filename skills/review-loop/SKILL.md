@@ -27,7 +27,8 @@ PR の CI/CD が全てグリーンになり、かつ claude-review の指摘が�
 │ 2. レビュー全ソースチェック                    │
 │    ├─ Source 1: /pulls/{pr}/reviews (body)   │
 │    ├─ Source 2: /pulls/{pr}/comments (inline)│
-│    └─ Source 3: /issues/{pr}/comments (summary)│
+│    ├─ Source 3: /issues/{pr}/comments (summary)│
+│    └─ Source 4: Review-Evidence v1          │
 ├─────────────────────────────────────────────┤
 │ 3. 指摘分類                                  │
 │    ├─ MUST FIX → エージェントで並列修正       │
@@ -58,7 +59,7 @@ gh pr checks {PR_NUMBER}
 
 <important if="collecting review comments from GitHub PR or checking review coverage">
 
-### Step 2: 全レビューソースチェック（3箇所必須）
+### Step 2: 全レビューソースチェック
 ```bash
 bash ~/.claude/scripts/check-pr-reviews.sh {PR_NUMBER}
 ```
@@ -68,15 +69,26 @@ bash ~/.claude/scripts/check-pr-reviews.sh {PR_NUMBER}
 2. `gh api repos/{owner}/{repo}/pulls/{pr}/comments` — インラインコメント
 3. `gh api repos/{owner}/{repo}/issues/{pr}/comments` — レビューサマリ（issue comments）
 
-4. Review-Evidence v1 の塊（投稿者を問わない）。公開 repository では塊を PR comment に書かないので、ローカルの証跡 file を `--evidence <file>`（何回でも）で渡す:
-   `bash ~/.claude/scripts/check-pr-reviews.sh {PR_NUMBER} --evidence <file>`
-   出力の `review-evidence counted=<n> rejected=<m>` が、第二読者の条件（書いた model と別 vendor・書けない起こし方・PR の head と一致）を満たした件数。形と条件は `docs/adr/008-second-reader-by-condition.md`。
-
 **重要**: `/issues/{pr}/comments` のレビューサマリを見落とさないこと！
 claude-review は以下の3つの方法でコメントを残す:
 - レビューbody（空のことが多い）
 - インラインコメント（特定行への指摘）
 - issue comment（全体サマリ、MUST FIX / SHOULD FIX の分類あり）
+
+#### Source 4: Review-Evidence v1
+
+3箇所の全ページを `gh api --paginate` で取得し、投稿者を問わず、塊を投稿ごとに検査する。塊の行は重大度の集計から除外する。公開リポジトリでは証跡の全項目をローカルに保存し、`--evidence` で渡す。1ファイルを1投稿として扱う。通常ファイルで上限は 1 MiB。複数ファイルを渡すときは `--evidence` を繰り返す。
+
+```bash
+bash ~/.claude/scripts/check-pr-reviews.sh {PR_NUMBER} --evidence <file> --json
+```
+
+集計行は `review-evidence counted=<n> rejected=<m>`。塊の書式と第二読者の条件は [ADR-008](../../docs/adr/008-second-reader-by-condition.md) を参照。`Reviewed-Head` は PR の head と40桁の小文字16進で完全一致し、`Read-Only` は `Reviewer-Tool` に対応する値を使う。モデル名は provider 接頭辞を外した後に空白のない名前を使い、大文字小文字を区別せずに比較する。
+
+- 人が書いた変更は `Author-Model: human` を使い、レビュー側の vendor によらずモデル条件を満たす。
+- モデルが書いた変更は書き手とレビュー側の vendor が判明していることが条件。別 vendor を使う。同じ vendor の別モデルを使う場合は、`Same-Vendor-Reason` と Claude Code のサブエージェント以外の適格な起動方法が必要。
+
+取得エラーは失敗した API ごとに `review-evidence: fetch failed: <endpoint> (exit <n>)` と stderr に出る。取得や検査が不完全な場合は集計行に `incomplete=1` が付く。`--json` の stdout は JSON 文書1つで、失敗時は `review_evidence.incomplete` が `true` になり、`review_evidence.error` に理由が入る。レビューの終了コードは `--latest-only` で古いレビューを検出した場合は `2`、MUST FIX が残る場合は `1`。
 
 ### Step 3: 最新レビューの指摘内容を取得
 ```bash

@@ -8,7 +8,8 @@
 #   d. 赤の確かめ（単体）。review_evidence.py の規則を 1 つずつ壊すと a が落ちる。
 #
 # 偽物の gh は `--jq` の式を実物の jq で評価する（gh と同じ式を通すため）。jq が無い環境では
-# b と c は走らず SKIP として数える。実ネットワークも実行者の gh 認証も使わない。
+# b と c は走らず SKIP として数える。実ネットワークも実行者の gh 認証も使わない: 偽物が
+# 作れないとき、PATH の先頭の gh が偽物でないときは、何も走らせずに終わる（exit 1）。
 set -uo pipefail
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 
@@ -26,6 +27,11 @@ bad() { echo "FAIL: $1"; echo "    $2"; FAIL=$((FAIL + 1)); }
 skip() { echo "SKIP: $1"; SKIP=$((SKIP + 1)); }
 # flat <text> — one line, cut at 600 characters, for failure messages
 flat() { printf '%s' "$1" | tr '\n' '|' | cut -c1-600; }
+# FOCUS — REVIEW_EVIDENCE_FOCUS に検査名の一部を入れると、その部分文字列を含む名前の検査だけを
+# 走らせる。節 d が変異ごとに、落ちるはずの検査 1 つだけを巻き返すのに使う。通常は空（全部走る）。
+FOCUS="${REVIEW_EVIDENCE_FOCUS:-}"
+# focused <name> — その検査を走らせるとき 0
+focused() { [ -z "$FOCUS" ] || grep -qF -- "$FOCUS" <<<"$1"; }
 
 SB=$(mktemp -d) || exit 1
 trap 'rm -rf "$SB"' EXIT
@@ -43,6 +49,8 @@ echo "=== a. review_evidence.py（単体）==="
 HEAD=0123456789abcdef0123456789abcdef01234567
 OTHER=1111111111111111111111111111111111111111
 UPPER=0123456789ABCDEF0123456789ABCDEF01234567
+IDEO=$'\u3000' # 全角空白 (U+3000)。ASCII の空白だけを見る版は、これを「値が在る」と数える。
+NBSP=$'\u00a0' # no-break space (U+00A0)
 
 # block [Key=VALUE | omit=KEY]... — 数える塊（GLM が書き、Codex が読む、head 一致）を組み立てる。
 # 引数は 1 行の差し替え。omit=KEY はその行を落とす。Same-Vendor-Reason は指定したときだけ末尾に付く。
@@ -84,33 +92,113 @@ block() {
     done
 }
 
-# run_tool [tool args...] — TEXT を stdin に流す。OUT (stdout と stderr) と RC を残す。
+# run_tool [tool args...] — TEXT を stdin に流す。OUT (stdout), ERR (stderr), RC を残す。
 run_tool() {
     local rc=0
-    OUT=$(printf '%s\n' "$TEXT" | python3 -I "$TOOL" "$@" 2>&1) || rc=$?
+    OUT=$(printf '%s\n' "$TEXT" | python3 -I "$TOOL" "$@" 2>"$SB/tool.err") || rc=$?
+    ERR=$(cat "$SB/tool.err")
     RC=$rc
 }
+# both_out — OUT と ERR を繋いだ物（理由の文はどちらに載っていてもよい）
+both_out() { printf '%s\n%s\n' "$OUT" "$ERR"; }
 
 # assert_result <name> <counted> <rejected> [reason substring] — 直近の実行。
 # 件数の行、塊ごとの行の本数 (counted + rejected)、exit (1 件以上で 0、0 件で 3) を見る。
 assert_result() {
     local name="$1" want_counted="$2" want_rejected="$3" want_reason="${4:-}" want_rc=0 lines
+    focused "$name" || return 0
     if [ "$want_counted" -eq 0 ]; then want_rc=3; fi
     lines=$(grep -cE '^(counted|rejected): ' <<<"$OUT")
     if [ "$RC" -eq "$want_rc" ] \
         && grep -qx "review-evidence counted=${want_counted} rejected=${want_rejected}" <<<"$OUT" \
         && [ "$lines" -eq $((want_counted + want_rejected)) ] \
-        && { [ -z "$want_reason" ] || grep -qF -- "$want_reason" <<<"$OUT"; }; then
+        && { [ -z "$want_reason" ] || both_out | grep -qF -- "$want_reason"; }; then
         ok "$name"
     else
         bad "$name" "rc=$RC (want ${want_rc}), block lines=${lines} (want $((want_counted + want_rejected))); output: $(flat "$OUT")"
     fi
 }
 
+# assert_rc <name> <rc> [substring of OUT or ERR]
+assert_rc() {
+    local name="$1" want_rc="$2" want="${3:-}"
+    focused "$name" || return 0
+    if [ "$RC" -eq "$want_rc" ] && { [ -z "$want" ] || both_out | grep -qF -- "$want"; }; then
+        ok "$name"
+    else
+        bad "$name" "rc=$RC (want ${want_rc}); output: $(flat "$OUT")"
+    fi
+}
+
+# assert_line <name> <rc> <exact line of OUT>
+assert_line() {
+    local name="$1" want_rc="$2"
+    focused "$name" || return 0
+    if [ "$RC" -eq "$want_rc" ] && grep -qxF -- "$3" <<<"$OUT"; then
+        ok "$name"
+    else
+        bad "$name" "rc=$RC (want ${want_rc}); stdout should have the line: $3; output: $(flat "$OUT")"
+    fi
+}
+
+# assert_absent <name> <rc> <text that must not be in OUT>
+assert_absent() {
+    local name="$1" want_rc="$2"
+    focused "$name" || return 0
+    if [ "$RC" -eq "$want_rc" ] && ! grep -qF -- "$3" <<<"$OUT"; then
+        ok "$name"
+    else
+        bad "$name" "rc=$RC (want ${want_rc}); stdout should not contain: $3; output: $(flat "$OUT")"
+    fi
+}
+
+# assert_err <name> <rc> <the one line that ERR must be>
+assert_err() {
+    local name="$1" want_rc="$2"
+    focused "$name" || return 0
+    if [ "$RC" -eq "$want_rc" ] && [ "$ERR" = "$3" ]; then
+        ok "$name"
+    else
+        bad "$name" "rc=$RC (want ${want_rc}); stderr should be exactly: $3; stderr: $(flat "$ERR")"
+    fi
+}
+
+# expect_* <name> <expected...> [tool args...] — TEXT を stdin に流して tool args で走らせ、
+# 直近の結果を assert_* で見る。
+expect_result() {
+    local name="$1" want_counted="$2" want_rejected="$3" want_reason="${4:-}"
+    shift 4
+    focused "$name" || return 0
+    run_tool "$@"
+    assert_result "$name" "$want_counted" "$want_rejected" "$want_reason"
+}
+expect_rc() {
+    local name="$1" want_rc="$2" want="${3:-}"
+    shift 3
+    focused "$name" || return 0
+    run_tool "$@"
+    assert_rc "$name" "$want_rc" "$want"
+}
+expect_line() {
+    local name="$1" want_rc="$2" line="$3"
+    shift 3
+    focused "$name" || return 0
+    run_tool "$@"
+    assert_line "$name" "$want_rc" "$line"
+}
+expect_absent() {
+    local name="$1" want_rc="$2" text="$3"
+    shift 3
+    focused "$name" || return 0
+    run_tool "$@"
+    assert_absent "$name" "$want_rc" "$text"
+}
+
 # expect_block <name> <counted> <rejected> <reason substring or ""> [block args...]
 expect_block() {
     local name="$1" want_counted="$2" want_rejected="$3" want_reason="$4"
     shift 4
+    focused "$name" || return 0
     if ! TEXT="$(block "$@")"; then
         bad "$name" "the block helper refused the arguments"
         return
@@ -121,24 +209,16 @@ expect_block() {
 
 # expect_run <name> <counted> <rejected> [reason substring] — TEXT に合わせて直近の結果を見る
 expect_run() {
+    focused "$1" || return 0
     run_tool --head "$HEAD"
     assert_result "$1" "$2" "$3" "${4:-}"
 }
 
 # expect_text <name> <text> <counted> <rejected> [reason substring]
 expect_text() {
+    focused "$1" || return 0
     TEXT="$2"
     expect_run "$1" "$3" "$4" "${5:-}"
-}
-
-# assert_rc <name> <rc> [substring of OUT]
-assert_rc() {
-    local name="$1" want_rc="$2" want="${3:-}"
-    if [ "$RC" -eq "$want_rc" ] && { [ -z "$want" ] || grep -qF -- "$want" <<<"$OUT"; }; then
-        ok "$name"
-    else
-        bad "$name" "rc=$RC (want ${want_rc}); output: $(flat "$OUT")"
-    fi
 }
 
 echo "--- 数える条件 ---"
@@ -157,10 +237,17 @@ expect_block "rejected: the author's own model, even with a reason" 0 1 "is the 
 expect_block "rejected: Author-Model unknown" 0 1 "Author-Model is unknown" Author-Model=unknown
 expect_block "counted: Author-Model human, whatever the reviewer's vendor" 1 0 "Author-Model is human" \
     Author-Model=human Reviewer-Model=no-such-prefix-model
+# 同じ vendor の別 model が第二読者になれるのは、Claude Code の subagent 以外の起こし方のとき
+# だけ（ADR-008）。claude-code はその subagent なので、同じ vendor の fallback は数えない。
+expect_block "rejected: claude-code is a Claude Code subagent: the same-vendor fallback does not count" 0 1 \
+    "claude-code is a Claude Code subagent" \
+    Reviewer-Tool=claude-code Read-Only=claude-tools=Read,Grep,Glob \
+    Reviewer-Model=claude-sonnet-4-5 Author-Model=claude-opus-4-1 Same-Vendor-Reason=fresh
 
 echo "--- vendor の見分け（author / reviewer / 数えるか / 理由）---"
 # 接頭辞は `/` の前を外して頭で決める。大文字小文字は区別しない。kimi-k2 の行は規則の
-# 文言どおり（Author・Reviewer のどちらかの vendor が unknown なら数えない。ADR-008）。
+# 文言どおり（書き手が human で無い限り、Author・Reviewer のどちらかの vendor が unknown
+# なら数えない。ADR-008）。
 while read -r author reviewer counted reason; do
     [ -n "$author" ] || continue
     if [ "$counted" -eq 1 ]; then want_counted=1; want_rejected=0; verb=counted
@@ -192,6 +279,26 @@ DeepSeek-V3 gpt-5 1 -
 glm-5.4 mistral-large 0 has an unknown vendor
 kimi-k2 deepseek-v3 0 has an unknown vendor
 PAIRS
+
+echo "--- model 名の中の空白と casefold ---"
+# `glm-5. 4` は `GLM-5.4` と文字列として違うので、空白を許すと「別 model + 理由」で通る。
+expect_block "rejected: a space in the reviewer's model name, even with a reason" 0 1 \
+    "Reviewer-Model glm-5. 4 has whitespace in the model name" \
+    Reviewer-Model="glm-5. 4" Author-Model=GLM-5.4 Same-Vendor-Reason=claimed
+expect_block "rejected: a space in the reviewer's model name of another vendor" 0 1 \
+    "Reviewer-Model gpt 5 has whitespace in the model name" Reviewer-Model="gpt 5"
+expect_block "rejected: a no-break space in the author's model name" 0 1 \
+    "Author-Model glm-5.${NBSP}4 has whitespace in the model name" Author-Model="glm-5.${NBSP}4"
+# 比べるのは casefold。long s (ſ) は lower() では s に縮まないので、lower() だと別 model になる。
+expect_block "rejected: the author's model spelled with a long s, even with a reason" 0 1 \
+    "is the author's model" Reviewer-Model="deepſeek-v3" Author-Model=deepseek-v3 Same-Vendor-Reason=claimed
+
+echo "--- 値の空白（Unicode の空白も空と見る）---"
+expect_block "rejected: same vendor, another model, a reason of full-width spaces only" 0 1 \
+    "Same-Vendor-Reason is empty" \
+    Reviewer-Tool=opencode Read-Only=opencode-agent=review Reviewer-Model=glm-4.6 "Same-Vendor-Reason=${IDEO}"
+expect_block "rejected: a mandatory key whose value is full-width spaces only" 0 1 \
+    "empty keys: Reviewed-At" "Reviewed-At=${IDEO}"
 
 echo "--- head・道具・形 ---"
 expect_block "rejected: Reviewed-Head is another commit" 0 1 \
@@ -260,60 +367,175 @@ expect_text "a long value is cut in the reason" "$(block Reviewer-Tool="$LONG")"
 
 echo "--- exit code と引数 ---"
 TEXT="$(block)"
-run_tool --head abc1234
-assert_rc "--head that is not 40 hex: exit 2, names the value" 2 \
-    "review-evidence error: --head must be 40 lowercase hex characters, got abc1234"
-run_tool --head "$UPPER"
-assert_rc "--head in uppercase: exit 2" 2
-run_tool
-assert_rc "no --head: exit 2" 2
-run_tool --head "$HEAD" --help
-assert_rc "--help: exit 0 and shows --head" 0 "--head SHA"
+expect_rc "--head that is not 40 hex: exit 2, names the value" 2 \
+    "review-evidence error: --head must be 40 lowercase hex characters, got abc1234" --head abc1234
+expect_rc "--head in uppercase: exit 2" 2 "" --head "$UPPER"
+expect_rc "no --head: exit 2" 2 ""
+expect_rc "--help: exit 0 and shows --head" 0 "--head SHA" --head "$HEAD" --help
 TEXT=""
-run_tool --head "$HEAD"
-assert_result "nothing to read: counted=0 rejected=0, exit 3" 0 0
+expect_result "nothing to read: counted=0 rejected=0, exit 3" 0 0 "" --head "$HEAD"
+
+echo "--- --incomplete ---"
+TEXT="$(block)"
+expect_line "--incomplete: the count line ends with incomplete=1" 0 \
+    "review-evidence counted=1 rejected=0 incomplete=1" --head "$HEAD" --incomplete
+expect_line "without --incomplete: the count line has no incomplete" 0 \
+    "review-evidence counted=1 rejected=0" --head "$HEAD"
+expect_absent "without --incomplete: no incomplete anywhere in the lines" 0 "incomplete" --head "$HEAD"
 
 echo "--- --evidence ---"
 printf '%s\n' "$(block)" >"$SB/one.txt"
 printf '%s\n' "$(block Author-Model=human)" >"$SB/two.txt"
 TEXT=""
-run_tool --head "$HEAD" --evidence "$SB/one.txt"
-assert_result "--evidence FILE is read when stdin is empty, and named in the line" 1 0 "[$SB/one.txt:1]"
+expect_result "--evidence FILE is read when stdin is empty, and named in the line" 1 0 "[$SB/one.txt:1]" \
+    --head "$HEAD" --evidence "$SB/one.txt"
 TEXT="$(block)"
-run_tool --head "$HEAD" --evidence "$SB/two.txt"
-assert_result "stdin and --evidence FILE are read together" 2 0 "[$SB/two.txt:1]"
+expect_result "stdin and --evidence FILE are read together" 2 0 "[$SB/two.txt:1]" \
+    --head "$HEAD" --evidence "$SB/two.txt"
 TEXT=""
-run_tool --head "$HEAD" --evidence "$SB/one.txt" --evidence "$SB/two.txt"
-assert_result "--evidence twice" 2 0
-run_tool --head "$HEAD" --evidence "$SB/missing.txt"
-assert_rc "--evidence FILE that cannot be read: exit 2, names the path" 2 \
-    "cannot read --evidence $SB/missing.txt"
-OUT=$(python3 -I "$TOOL" --head "$HEAD" --evidence "$SB/one.txt" 0<&- 2>&1); RC=$?
-assert_rc "a closed stdin is empty; the file still counts" 0 "review-evidence counted=1 rejected=0"
+expect_result "--evidence twice" 2 0 "" \
+    --head "$HEAD" --evidence "$SB/one.txt" --evidence "$SB/two.txt"
+expect_rc "--evidence FILE that cannot be read: exit 2, names the path" 2 \
+    "cannot read --evidence $SB/missing.txt" --head "$HEAD" --evidence "$SB/missing.txt"
+if focused "a closed stdin is empty; the file still counts"; then
+    OUT=$(python3 -I "$TOOL" --head "$HEAD" --evidence "$SB/one.txt" 0<&- 2>&1); RC=$?
+    ERR=""
+    assert_rc "a closed stdin is empty; the file still counts" 0 "review-evidence counted=1 rejected=0"
+fi
+printf '%s\n' "$(block | head -4)" >"$SB/first.txt"
+printf '%s\n' "$(block | tail -n +5)" >"$SB/second.txt"
+TEXT=""
+expect_result "two --evidence files, each with half of the block: counted=0 (a file is one comment)" 0 1 \
+    "missing keys: Reviewed-Head, Reviewed-At, Read-Only, Findings" \
+    --head "$HEAD" --evidence "$SB/first.txt" --evidence "$SB/second.txt"
+# --evidence の file は普通の file で、1 MiB まで。
+expect_rc "--evidence /dev/null: exit 2, it is not a regular file" 2 \
+    "--evidence /dev/null is not a regular file" --head "$HEAD" --evidence /dev/null
+expect_rc "--evidence DIR: exit 2, it is not a regular file" 2 \
+    "--evidence $SB is not a regular file" --head "$HEAD" --evidence "$SB"
+if mkfifo "$SB/fifo" 2>/dev/null; then
+    # 書き手を 1 つ付ける。読む版（直す前）はここで 1 行を受け取って EOF まで進む。読まない版の
+    # ときは書き手が open で待ち続けるので、走らせた後で止める。
+    ( printf 'Review-Evidence: v1\n' >"$SB/fifo" ) &
+    FIFO_WRITER=$!
+    expect_rc "--evidence FIFO: not opened, exit 2, names the path" 2 \
+        "--evidence $SB/fifo is not a regular file" --head "$HEAD" --evidence "$SB/fifo"
+    kill "$FIFO_WRITER" 2>/dev/null
+    wait "$FIFO_WRITER" 2>/dev/null
+else
+    skip "mkfifo failed: a --evidence FIFO was not tried"
+fi
+block_bytes=$(printf '%s' "$(block)" | wc -c | tr -d ' ')
+{ printf '%s\n' "$(block)"
+  printf 'Note: %s\n' "$(head -c $((1048576 - block_bytes - 8)) /dev/zero | tr '\0' x)"; } >"$SB/limit.txt"
+if [ "$(wc -c <"$SB/limit.txt" | tr -d ' ')" -eq 1048576 ]; then
+    TEXT=""
+    expect_result "a --evidence file of exactly 1 MiB is read" 1 0 "" --head "$HEAD" --evidence "$SB/limit.txt"
+else
+    bad "a --evidence file of exactly 1 MiB is read" \
+        "the test file is $(wc -c <"$SB/limit.txt" | tr -d ' ') bytes, not 1048576"
+fi
+printf 'x' >>"$SB/limit.txt"
+TEXT=""
+expect_rc "a --evidence file over 1 MiB is not read: exit 2, names the path and the size" 2 \
+    "--evidence $SB/limit.txt is larger than 1 MiB (1048577 bytes)" \
+    --head "$HEAD" --evidence "$SB/limit.txt"
 
 if [ "$HAVE_JQ" -eq 1 ]; then
+    # bodies_json [comment...] — JSON の配列（投稿 1 件 = 要素 1 つ）を stdout に書く。
+    bodies_json() { jq -n -c --args '$ARGS.positional' "$@"; }
+
+    echo "--- --bodies-json（投稿ごとに渡す）---"
+    bodies_json "$(block | head -4)" "$(block | tail -n +5)" >"$SB/split.json"
+    TEXT=""
+    expect_result "two comments, each with half of the block: counted=0, no block spans comments" 0 1 \
+        "missing keys: Reviewed-Head, Reviewed-At, Read-Only, Findings" \
+        --head "$HEAD" --bodies-json "$SB/split.json"
+    if focused "the half block is named by its comment: path[index]:line"; then
+        run_tool --head "$HEAD" --bodies-json "$SB/split.json"
+        assert_rc "the half block is named by its comment: path[index]:line" 3 "[$SB/split.json[0]:1]"
+    fi
+    bodies_json "no block here" "$(block)" "$(block Author-Model=human)" >"$SB/three.json"
+    TEXT=""
+    expect_result "a whole block in a comment counts, once per comment" 2 0 "[$SB/three.json[2]:1]" \
+        --head "$HEAD" --bodies-json "$SB/three.json"
     TEXT="$(block)"
-    run_tool --head "$HEAD" --json
-    if printf '%s' "$OUT" | jq -e \
+    expect_result "stdin is one more comment next to the array" 3 0 "" \
+        --head "$HEAD" --bodies-json "$SB/three.json"
+    bodies_json >"$SB/empty.json"
+    TEXT=""
+    expect_result "an empty array holds no comment" 0 0 "" --head "$HEAD" --bodies-json "$SB/empty.json"
+    printf 'not json' >"$SB/notjson.json"
+    expect_rc "--bodies-json that is not JSON: exit 2, names the path" 2 \
+        "--bodies-json $SB/notjson.json is not JSON" --head "$HEAD" --bodies-json "$SB/notjson.json"
+    printf '{"body": "x"}' >"$SB/object.json"
+    expect_rc "--bodies-json that is not an array: exit 2" 2 \
+        "--bodies-json $SB/object.json is not a JSON array" --head "$HEAD" --bodies-json "$SB/object.json"
+    printf '[1]' >"$SB/number.json"
+    expect_rc "--bodies-json whose element is not a string: exit 2, names the element" 2 \
+        "--bodies-json $SB/number.json: element 0 is not a string" --head "$HEAD" --bodies-json "$SB/number.json"
+
+    # one_json — OUT 全体が JSON の文書 1 つだけのとき 0。前に余計な行があったり、文書が 2 つ
+    # 並んでいたりしても落ちる（`jq -e` 単独は文書を順に読み、最後の文書だけで通る）。
+    one_json() { printf '%s' "$OUT" | python3 -I -c 'import json, sys; json.load(sys.stdin)' >/dev/null 2>&1; }
+    # want_json <name> <rc> <jq filter> — 直近の実行の OUT が JSON の文書 1 つだけでもある事を見る。
+    want_json() {
+        focused "$1" || return 0
+        if [ "$RC" -eq "$2" ] && one_json && printf '%s' "$OUT" | jq -e "$3" >/dev/null 2>&1; then
+            ok "$1"
+        else
+            bad "$1" "rc=$RC (want $2); output: $(flat "$OUT")"
+        fi
+    }
+    # expect_json <name> <rc> <jq filter> [tool args...]
+    expect_json() {
+        local name="$1" want_rc="$2" filter="$3"
+        shift 3
+        focused "$name" || return 0
+        run_tool "$@"
+        want_json "$name" "$want_rc" "$filter"
+    }
+
+    echo "--- --json ---"
+    TEXT="$(block)"
+    expect_json "--json: the same result as one JSON object" 0 \
         '.counted == 1 and .rejected == 0 and (.blocks | length) == 1
          and .blocks[0].decision == "counted" and .blocks[0].source == "stdin" and .blocks[0].line == 1
          and .blocks[0].reviewer_tool == "codex" and .blocks[0].reviewer_model == "gpt-5"
          and .blocks[0].author_model == "glm-5.4" and .blocks[0].reviewed_head == "'"$HEAD"'"
-         and .blocks[0].read_only == "codex-sandbox=read-only"' >/dev/null 2>&1 \
-        && [ "$RC" -eq 0 ]; then
-        ok "--json: the same result as one JSON object"
-    else
-        bad "--json" "rc=$RC; output: $(flat "$OUT")"
+         and .blocks[0].read_only == "codex-sandbox=read-only"' --head "$HEAD" --json
+    if focused "--json: incomplete is false when the caller read everything"; then
+        run_tool --head "$HEAD" --json
+        want_json "--json: incomplete is false when the caller read everything" 0 \
+            '.counted == 1 and .incomplete == false'
+        assert_err "--json on success: nothing on stderr" 0 ""
     fi
-    run_tool --head abc1234 --json
-    if printf '%s' "$OUT" | jq -e '.error == "--head must be 40 lowercase hex characters, got abc1234" and .counted == null and .rejected == null and .blocks == []' >/dev/null 2>&1 \
-        && [ "$RC" -eq 2 ]; then
-        ok "--json: a bad --head is a JSON error object, exit 2"
-    else
-        bad "--json on a bad --head" "rc=$RC; output: $(flat "$OUT")"
+    expect_json "--json with --incomplete: incomplete is true" 0 '.counted == 1 and .incomplete == true' \
+        --head "$HEAD" --json --incomplete
+    if focused "--json: a bad --head is one error object on stdout and one line on stderr"; then
+        run_tool --head abc1234 --json
+        want_json "--json: a bad --head is one error object on stdout and one line on stderr" 2 \
+            '.error == "--head must be 40 lowercase hex characters, got abc1234"
+             and .counted == null and .rejected == null and .blocks == [] and .incomplete == true'
+        assert_err "--json: a bad --head, the stderr half: exactly one line" 2 \
+            "review-evidence error: --head must be 40 lowercase hex characters, got abc1234"
+    fi
+    expect_json "--json: an unreadable --evidence FILE is the same error object" 2 \
+        '.error == "cannot read --evidence '"$SB"'/missing.txt: No such file or directory" and .incomplete == true' \
+        --head "$HEAD" --json --evidence "$SB/missing.txt"
+    # 検査自身の確かめ: 文書が 2 つ並んだ stdout は通さない。
+    if focused "the --json check refuses a second document, which jq -e alone lets through"; then
+        OUT='{"review_evidence": {"counted": 0}} {"review_evidence": {"counted": 1}}'
+        RC=0
+        if printf '%s' "$OUT" | jq -e '.review_evidence.counted == 1' >/dev/null 2>&1 && ! one_json; then
+            ok "the --json check refuses a second document, which jq -e alone lets through"
+        else
+            bad "the --json check refuses a second document, which jq -e alone lets through" \
+                "jq -e alone did not let it through, or one_json let it through; output: $(flat "$OUT")"
+        fi
     fi
 else
-    skip "jq not found: the --json output of review_evidence.py was not parsed"
+    skip "jq not found: --bodies-json and the --json output of review_evidence.py were not checked"
 fi
 
 # ---------------------------------------------------------------------------------------------
@@ -324,13 +546,30 @@ if [ -n "${IN_MUTANT:-}" ]; then
 elif [ "$HAVE_JQ" -eq 0 ]; then
     skip "jq not found: the fake gh cannot evaluate --jq; the integration checks did not run"
 else
-    mkdir -p "$SB/bin"
-    # fake gh — canned answers only. Every --jq expression is evaluated by the real jq, so the
-    # script under test sees what the real gh prints for the same expression. It reads:
+    # die <message> <detail> — 偽物の gh が使えない。実の gh に届かないように、何も走らせずに終わる。
+    die() {
+        bad "$1" "$2"
+        echo "---"
+        echo "pass=$PASS fail=$FAIL skip=$SKIP"
+        exit 1
+    }
+    mkdir -p "$SB/bin" || die "the directory for the fake gh could not be created" "$SB/bin"
+    # fake gh — canned answers only. Every --jq expression is evaluated by the real jq on each
+    # page, so the script under test sees what the real gh prints for the same expression. It reads:
     #   gh repo view --json nameWithOwner -q .nameWithOwner
     #   gh pr view <pr> --json headRefOid|updatedAt -q .<field>
-    #   gh api repos/<repo>/<endpoint> --jq <expression>
-    cat >"$SB/bin/gh" <<'EOF'
+    #   gh api repos/<repo>/<endpoint> [--paginate] --jq <expression>
+    # Every list has two pages. The second is printed only with --paginate, as with gh.
+    #   FAKE_HEAD_SHA, FAKE_PUSH_TIME, FAKE_BEFORE
+    #   FAKE_BLOCK_FILE, FAKE_BAD_BLOCK_FILE — JSON files that hold one string each (a block)
+    #   FAKE_BLOCK_WHERE (none|reviews|inline|issue)  FAKE_BLOCK_PAGE (1|2)
+    #   FAKE_SPLIT_BLOCK=1 — the block's first four lines end a comment in FAKE_BLOCK_WHERE
+    #     and the rest starts the first comment of the next list (reviews, inline, issue)
+    #   FAKE_WITH_BAD_BLOCK=1  FAKE_BOT_MUST_FIX=1
+    #   FAKE_BOT_BODY=block|mustfix-block — the claude[bot] review body holds the block
+    #   FAKE_BOT_ISSUE_BODY=block — a claude[bot] issue comment holds the block
+    #   FAKE_FAIL="reviews inline issue" — the lists that fail; FAKE_FAIL_RC (3 when unset)
+    cat >"$SB/bin/gh" <<'EOF' || die "the fake gh could not be written" "$SB/bin/gh"
 #!/usr/bin/env bash
 if [ "${1:-}" = repo ] && [ "${2:-}" = view ]; then
     printf '%s\n' "${FAKE_REPO:-owner/repo}"
@@ -344,35 +583,75 @@ if [ "${1:-}" = pr ] && [ "${2:-}" = view ]; then
     esac
     exit 0
 fi
-if [ "${1:-}" = api ] && [ "${3:-}" = --jq ]; then
-    repo="${FAKE_REPO:-owner/repo}"
-    case "$2" in
-        "repos/$repo/pulls/"*"/reviews") kind=reviews ;;
-        "repos/$repo/pulls/"*"/comments") kind=inline ;;
-        "repos/$repo/issues/"*"/comments") kind=issue ;;
-        *) echo "fake gh: unexpected endpoint: $2" >&2; exit 1 ;;
-    esac
-    # one empty review by claude[bot] always; the block where FAKE_BLOCK_WHERE says so;
-    # a block with another head when FAKE_WITH_BAD_BLOCK is 1;
-    # a MUST FIX comment by claude[bot] when FAKE_BOT_MUST_FIX is 1. All before the push time.
-    data=$(jq -n --arg kind "$kind" --arg where "${FAKE_BLOCK_WHERE:-none}" \
-        --arg bad "${FAKE_WITH_BAD_BLOCK:-0}" --arg mustfix "${FAKE_BOT_MUST_FIX:-0}" \
-        --arg block "$FAKE_BLOCK" --arg other "$FAKE_BAD_BLOCK" --arg sha "$FAKE_HEAD_SHA" \
-        --arg before "$FAKE_BEFORE" '
-        def someone(body): {user: {login: "someone"}, body: body, submitted_at: $before, created_at: $before, commit_id: $sha};
-        def bot(body): {user: {login: "claude[bot]"}, body: body, submitted_at: $before, created_at: $before, commit_id: $sha};
-        (if $kind == "reviews" then [bot("")] else [] end)
-        + (if $kind == $where then [someone("second read done\n\n" + $block)] else [] end)
-        + (if $bad == "1" and $kind == "issue" then [someone($other)] else [] end)
-        + (if $mustfix == "1" and $kind == "issue" then [bot("MUST FIX: the thing")] else [] end)
-    ')
-    printf '%s' "$data" | jq -r "$4"
-    exit $?
+if [ "${1:-}" != api ]; then
+    echo "fake gh: unexpected command: $*" >&2
+    exit 1
 fi
-echo "fake gh: unexpected command: $*" >&2
-exit 1
+endpoint="$2"
+shift 2
+paginate=false
+expression=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --paginate) paginate=true ;;
+        --jq) expression="$2"; shift ;;
+        *) echo "fake gh: unexpected argument: $1" >&2; exit 1 ;;
+    esac
+    shift
+done
+repo="${FAKE_REPO:-owner/repo}"
+case "$endpoint" in
+    "repos/$repo/pulls/"*"/reviews") kind=reviews; next=inline ;;
+    "repos/$repo/pulls/"*"/comments") kind=inline; next=issue ;;
+    "repos/$repo/issues/"*"/comments") kind=issue; next=none ;;
+    *) echo "fake gh: unexpected endpoint: $endpoint" >&2; exit 1 ;;
+esac
+case " ${FAKE_FAIL:-} " in
+    *" $kind "*) echo "gh: fake failure for ${endpoint}" >&2; exit "${FAKE_FAIL_RC:-3}" ;;
+esac
+pages=$(jq -n -c \
+    --arg kind "$kind" --arg next "$next" --arg where "${FAKE_BLOCK_WHERE:-none}" \
+    --arg page "${FAKE_BLOCK_PAGE:-1}" --arg split "${FAKE_SPLIT_BLOCK:-0}" \
+    --arg bad "${FAKE_WITH_BAD_BLOCK:-0}" --arg mustfix "${FAKE_BOT_MUST_FIX:-0}" \
+    --arg botbody "${FAKE_BOT_BODY:-}" --arg botissue "${FAKE_BOT_ISSUE_BODY:-}" \
+    --arg sha "$FAKE_HEAD_SHA" --arg before "$FAKE_BEFORE" \
+    --slurpfile block "$FAKE_BLOCK_FILE" --slurpfile other "$FAKE_BAD_BLOCK_FILE" '
+    def someone(body): {user: {login: "someone"}, body: body, submitted_at: $before, created_at: $before, commit_id: $sha};
+    def bot(body): {user: {login: "claude[bot]"}, body: body, submitted_at: $before, created_at: $before, commit_id: $sha};
+    def blines: ($block[0] | split("\n"));
+    def here($n): ($kind == $where and ($page | tonumber) == $n);
+    def review_body: (if $botbody == "block" then "second read done\n\n" + $block[0]
+                      elif $botbody == "mustfix-block" then "MUST FIX: the thing\n\n" + $block[0]
+                      else "" end);
+    def page($n):
+        (if $kind == "reviews" and $n == 1 then [bot(review_body)] else [] end)
+        + (if $botissue == "block" and $kind == "issue" and $n == 1
+            then [bot("second read done\n\n" + $block[0])] else [] end)
+        + (if here($n) and $split != "1" then [someone("second read done\n\n" + $block[0])] else [] end)
+        + (if here($n) and $split == "1"
+            then [someone("second read done\n\n" + (blines[:4] | join("\n")))] else [] end)
+        + (if $split == "1" and $n == 1 and $kind == $next
+            then [someone(blines[4:] | join("\n"))] else [] end)
+        + (if $bad == "1" and $kind == "issue" and $n == 1 then [someone($other[0])] else [] end)
+        + (if $mustfix == "1" and $kind == "issue" and $n == 1 then [bot("MUST FIX: the thing")] else [] end);
+    [page(1), page(2)]') || exit 1
+page=0
+while [ "$page" -lt 2 ]; do
+    if ! $paginate && [ "$page" -gt 0 ]; then
+        break
+    fi
+    printf '%s' "$pages" | jq -c ".[$page]" | jq -r "$expression" || exit $?
+    page=$((page + 1))
+done
 EOF
-    chmod +x "$SB/bin/gh"
+    [ -s "$SB/bin/gh" ] || die "the fake gh is empty" "$SB/bin/gh"
+    chmod +x "$SB/bin/gh" || die "the fake gh could not be made executable" "$SB/bin/gh"
+    # PATH の先頭を偽物の dir にして、`command -v gh` が偽物を指す事を確かめてから流す。
+    PATH="$SB/bin:$PATH"
+    export PATH
+    [ "$(command -v gh)" = "$SB/bin/gh" ] \
+        || die "the gh on PATH is not the fake" "command -v gh says: $(command -v gh)"
+    ok "the fake gh is the gh on PATH"
 
     FAKE_HEAD_SHA=2222222222222222222222222222222222222222
     FAKE_PUSH_TIME="2026-12-06T12:00:00Z"
@@ -386,18 +665,30 @@ Reviewed-Head: ${FAKE_HEAD_SHA}
 Reviewed-At: 2026-12-06T10:00:00Z
 Read-Only: opencode-agent=review
 Findings: critical=0 high=0 medium=1 low=0"
-    FAKE_BAD_BLOCK="${FAKE_BLOCK/Reviewed-Head: $FAKE_HEAD_SHA/Reviewed-Head: $OTHER}"
+    # block_file <name> <text> — $SB/<name>.json holds the text as one JSON string. The fake gh
+    # reads it with --slurpfile, so a block of any size reaches it without a command line.
+    block_file() { printf '%s' "$2" | jq -Rs '.' >"$SB/$1.json"; }
+    block_file block "$FAKE_BLOCK"
+    block_file bad-block "${FAKE_BLOCK/Reviewed-Head: $FAKE_HEAD_SHA/Reviewed-Head: $OTHER}"
+    export FAKE_BLOCK_FILE="$SB/block.json" FAKE_BAD_BLOCK_FILE="$SB/bad-block.json"
     FAKE_BLOCK_WHERE=none
+    FAKE_BLOCK_PAGE=1
+    FAKE_SPLIT_BLOCK=0
     FAKE_WITH_BAD_BLOCK=0
     FAKE_BOT_MUST_FIX=0
-    export FAKE_HEAD_SHA FAKE_PUSH_TIME FAKE_BEFORE FAKE_BLOCK FAKE_BAD_BLOCK
-    export FAKE_BLOCK_WHERE FAKE_WITH_BAD_BLOCK FAKE_BOT_MUST_FIX
+    FAKE_BOT_BODY=""
+    FAKE_BOT_ISSUE_BODY=""
+    FAKE_FAIL=""
+    export FAKE_HEAD_SHA FAKE_PUSH_TIME FAKE_BEFORE
+    export FAKE_BLOCK_WHERE FAKE_BLOCK_PAGE FAKE_SPLIT_BLOCK FAKE_WITH_BAD_BLOCK FAKE_BOT_MUST_FIX
+    export FAKE_BOT_BODY FAKE_BOT_ISSUE_BODY FAKE_FAIL
+    CHECK_PATH="" # set to a PATH to run under (the no-python3 check); empty means the test's own PATH
 
-    # run_check [args...] — $UNDER_TEST を "$SH" で偽物の gh に差し替えて走らせる。
+    # run_check [args...] — $UNDER_TEST を偽物の gh に差し替えて走らせる。
     # OUT (stdout), ERR (stderr), RC を残す。
     run_check() {
         local rc=0
-        OUT=$(PATH="$SB/bin:$PATH" "$SH" "$UNDER_TEST" "$@" 2>"$SB/stderr") || rc=$?
+        OUT=$(PATH="${CHECK_PATH:-$PATH}" "$SH" "$UNDER_TEST" "$@" 2>"$SB/stderr") || rc=$?
         ERR=$(cat "$SB/stderr")
         RC=$rc
     }
@@ -416,6 +707,14 @@ Findings: critical=0 high=0 medium=1 low=0"
             bad "$1" "rc=$RC (want $2); stdout should not contain: $3; stdout: $(flat "$OUT")"
         fi
     }
+    # want_line <name> <rc> <exact line of stdout>
+    want_line() {
+        if [ "$RC" -eq "$2" ] && grep -qxF -- "$3" <<<"$OUT"; then
+            ok "$1"
+        else
+            bad "$1" "rc=$RC (want $2); stdout should have the line: $3; stdout: $(flat "$OUT")"
+        fi
+    }
     # want_err <name> <rc> <substring of stderr>
     want_err() {
         if [ "$RC" -eq "$2" ] && grep -qF -- "$3" <<<"$ERR"; then
@@ -424,12 +723,22 @@ Findings: critical=0 high=0 medium=1 low=0"
             bad "$1" "rc=$RC (want $2); stderr should contain: $3; stderr: $(flat "$ERR")"
         fi
     }
-    # want_json <name> <rc> <jq filter> — the whole stdout must be one JSON document
-    want_json() {
-        if [ "$RC" -eq "$2" ] && printf '%s' "$OUT" | jq -e "$3" >/dev/null 2>&1; then
+    # want_err_not <name> <rc> <text that must be absent from stderr>
+    want_err_not() {
+        if [ "$RC" -eq "$2" ] && ! grep -qF -- "$3" <<<"$ERR"; then
             ok "$1"
         else
-            bad "$1" "rc=$RC (want $2); stdout: $(flat "$OUT")"
+            bad "$1" "rc=$RC (want $2); stderr should not contain: $3; stderr: $(flat "$ERR")"
+        fi
+    }
+    # want_err_count <name> <rc> <count> <extended regex> — stderr に合う行がちょうど count 行
+    want_err_count() {
+        local count
+        count=$(grep -cE -- "$4" <<<"$ERR")
+        if [ "$RC" -eq "$2" ] && [ "$count" -eq "$3" ]; then
+            ok "$1"
+        else
+            bad "$1" "rc=$RC (want $2), matching lines=${count} (want $3); stderr: $(flat "$ERR")"
         fi
     }
 
@@ -437,6 +746,7 @@ Findings: critical=0 high=0 medium=1 low=0"
     FAKE_BLOCK_WHERE=reviews
     run_check 123
     want "a block in a review by someone: counted=1, exit 0" 0 "review-evidence counted=1 rejected=0"
+    want_line "a success: the count line has no incomplete" 0 "  review-evidence counted=1 rejected=0"
     want "the per-block line shows its reason" 0 \
         "counted: vendors differ: reviewer zai-coding-plan/glm-4.6, zhipu, author claude-sonnet-4-5, anthropic"
     want "Sources 1-3 still read claude[bot] only" 0 "Found 0 review(s) with body text"
@@ -450,6 +760,7 @@ Findings: critical=0 high=0 medium=1 low=0"
     FAKE_BLOCK_WHERE=none
     run_check 123
     want "no block anywhere: counted=0 and the usual exit 0" 0 "review-evidence counted=0 rejected=0"
+    want_line "no block: the count line has no incomplete either" 0 "  review-evidence counted=0 rejected=0"
     want "no block: the verdict line is unchanged" 0 "✅ No blocking issues found."
     FAKE_BLOCK_WHERE=reviews
     FAKE_WITH_BAD_BLOCK=1
@@ -457,6 +768,20 @@ Findings: critical=0 high=0 medium=1 low=0"
     want "a block with another head is rejected next to a counted one" 0 "review-evidence counted=1 rejected=1"
     want "the rejected line carries both heads" 0 "Reviewed-Head ${OTHER} != PR head ${FAKE_HEAD_SHA}"
     FAKE_WITH_BAD_BLOCK=0
+
+    echo "--- 投稿をまたいで塊を作らない ---"
+    FAKE_SPLIT_BLOCK=1
+    run_check 123
+    want "the two halves of a block in two comments are not one counted block" 0 \
+        "review-evidence counted=0 rejected=1"
+    want "the half that starts a block is rejected where its comment ends" 0 \
+        "missing keys: Reviewed-Head, Reviewed-At, Read-Only, Findings"
+    want "the rejected half is named by its comment" 0 "bodies.json[1]:3]"
+    run_check 123 --json
+    want_json "--json: the two halves give one rejected block and nothing counted" 0 \
+        '.review_evidence.counted == 0 and .review_evidence.rejected == 1
+         and (.review_evidence.blocks | length) == 1 and .review_evidence.incomplete == false'
+    FAKE_SPLIT_BLOCK=0
     FAKE_BLOCK_WHERE=none
 
     echo "--- --evidence をそのまま渡す ---"
@@ -466,14 +791,18 @@ Findings: critical=0 high=0 medium=1 low=0"
     run_check 123 --evidence "$SB/evidence.txt" --evidence "$SB/evidence.txt"
     want "--evidence twice: counted=2" 0 "review-evidence counted=2 rejected=0"
     run_check 123 --evidence "$SB/missing.txt"
-    want "an unreadable --evidence FILE is reported; the exit code is unchanged" 0 \
-        "review-evidence error: cannot read --evidence $SB/missing.txt"
+    want_err "an unreadable --evidence FILE is one line on stderr; the exit code is unchanged" 0 \
+        "review-evidence: cannot read --evidence $SB/missing.txt"
+    want "an unreadable --evidence FILE: Source 4 is incomplete and counted nothing" 0 \
+        "review-evidence counted=0 rejected=0 incomplete=1"
+    want_err_count "an unreadable --evidence FILE: exactly one review-evidence line on stderr" 0 1 '^review-evidence'
 
     echo "--- --json ---"
     FAKE_BLOCK_WHERE=reviews
     run_check 123 --json
     want_json "--json: one JSON document on stdout with review_evidence" 0 \
         '.review_evidence.counted == 1 and .review_evidence.rejected == 0
+         and .review_evidence.incomplete == false
          and .review_evidence.blocks[0].decision == "counted"
          and .must_fix == 0 and .should_fix == 0 and .inline == 0 and .summaries == 0
          and .stale == false and .latest_only == false and .repo == "owner/repo" and .pr == "123"
@@ -492,6 +821,89 @@ Findings: critical=0 high=0 medium=1 low=0"
     run_check '12"x\y' --json
     want_json "--json: a PR number with a quote and a backslash is escaped" 0 '.pr == "12\"x\\y"'
 
+    echo "--- 3 つの endpoint とも全ページを取る ---"
+    for where in reviews inline issue; do
+        FAKE_BLOCK_WHERE=$where
+        FAKE_BLOCK_PAGE=2
+        run_check 123
+        want "a block on the second page of the $where list is counted (--paginate)" 0 \
+            "review-evidence counted=1 rejected=0"
+    done
+    FAKE_BLOCK_PAGE=1
+
+    echo "--- 取得に失敗したとき ---"
+    FAKE_BLOCK_WHERE=reviews
+    FAKE_FAIL=issue
+    run_check 123
+    want "a failed endpoint: the count line ends with incomplete=1" 0 \
+        "review-evidence counted=1 rejected=0 incomplete=1"
+    want_err "a failed endpoint: one line on stderr names it and the exit status" 0 \
+        "review-evidence: fetch failed: issues/123/comments (exit 3)"
+    run_check 123 --json
+    want_json "--json: a failed endpoint is incomplete and named in review_evidence.error" 0 \
+        '.review_evidence.counted == 1 and .review_evidence.rejected == 0 and .review_evidence.incomplete == true
+         and .review_evidence.error == "fetch failed: issues/123/comments (exit 3)"'
+    run_check 123 --latest-only
+    want "a failed endpoint does not change the exit code: a stale review is still exit 2" 2 \
+        "review-evidence counted=1 rejected=0 incomplete=1"
+    FAKE_FAIL="reviews inline issue"
+    FAKE_FAIL_RC=1
+    export FAKE_FAIL_RC
+    run_check 123 --json
+    want_json "--json: three failed endpoints give three errors in one line" 0 \
+        '.review_evidence.counted == 0 and .review_evidence.incomplete == true
+         and .review_evidence.error == "fetch failed: pulls/123/reviews (exit 1); fetch failed: pulls/123/comments (exit 1); fetch failed: issues/123/comments (exit 1)"'
+    want_err_count "three failed endpoints: three lines on stderr" 0 3 '^review-evidence: fetch failed'
+    unset FAKE_FAIL_RC
+    FAKE_FAIL=""
+    run_check 123
+    want_line "no failure: the count line has no incomplete" 0 "  review-evidence counted=1 rejected=0"
+
+    echo "--- PR の head は 40 桁の小文字 16 進と完全一致 ---"
+    OTHER7="${FAKE_HEAD_SHA:0:7}$(printf '3%.0s' {1..33})"
+    block_file bad-block "${FAKE_BLOCK/Reviewed-Head: $FAKE_HEAD_SHA/Reviewed-Head: $OTHER7}"
+    FAKE_WITH_BAD_BLOCK=1
+    run_check 123
+    want "a block for another commit that shares the first 7 characters is rejected" 0 \
+        "review-evidence counted=1 rejected=1"
+    want "the rejected line carries both whole heads" 0 "Reviewed-Head ${OTHER7} != PR head ${FAKE_HEAD_SHA}"
+    block_file bad-block "${FAKE_BLOCK/Reviewed-Head: $FAKE_HEAD_SHA/Reviewed-Head: $OTHER}"
+    FAKE_WITH_BAD_BLOCK=0
+    GOOD_HEAD="$FAKE_HEAD_SHA"
+    FAKE_HEAD_SHA="${GOOD_HEAD}9"
+    run_check 123
+    want "a PR head of 41 characters: nothing is counted (the 41st is not cut off)" 0 \
+        "review-evidence counted=0 rejected=0 incomplete=1"
+    want_err "a PR head of 41 characters: one line on stderr names it" 0 \
+        "review-evidence: PR head ${FAKE_HEAD_SHA} is not 40 lowercase hex characters"
+    FAKE_HEAD_SHA="${GOOD_HEAD:0:7}"
+    run_check 123 --json
+    want_json "--json: a 7-character PR head makes Source 4 incomplete" 0 \
+        '.review_evidence.counted == 0 and .review_evidence.rejected == 0 and .review_evidence.incomplete == true
+         and (.review_evidence.error | contains("is not 40 lowercase hex characters"))'
+    FAKE_HEAD_SHA="ABCDEF0123456789ABCDEF0123456789ABCDEF01"
+    run_check 123
+    want "a PR head in capitals: Source 4 is incomplete" 0 "review-evidence counted=0 rejected=0 incomplete=1"
+    FAKE_HEAD_SHA="$GOOD_HEAD"
+
+    echo "--- 塊の中の行は Source 1〜3 の重大度の検出に入らない ---"
+    FAKE_BLOCK_WHERE=none
+    FAKE_BOT_BODY=block
+    run_check 123
+    want "a block inside a claude[bot] review body raises no MUST FIX (critical=0 is a count)" 0 \
+        "review-evidence counted=1 rejected=0"
+    want "a block inside a claude[bot] review body: MUST FIX stays 0" 0 "  MUST FIX:   0"
+    FAKE_BOT_BODY=mustfix-block
+    run_check 123
+    want "a real MUST FIX line above the block is still found: exit 1" 1 "❌ MUST FIX items remain."
+    FAKE_BOT_BODY=""
+    FAKE_BOT_ISSUE_BODY=block
+    run_check 123
+    want "a block inside a claude[bot] issue comment raises no MUST FIX either" 0 "  MUST FIX:   0"
+    want "a block inside a claude[bot] issue comment is still counted by Source 4" 0 \
+        "review-evidence counted=1 rejected=0"
+    FAKE_BOT_ISSUE_BODY=""
+
     echo "--- exit code の意味は変わらない ---"
     FAKE_BOT_MUST_FIX=1
     FAKE_BLOCK_WHERE=reviews
@@ -506,12 +918,75 @@ Findings: critical=0 high=0 medium=1 low=0"
     run_check 123 --latest-only
     want "--latest-only: the block's own head decides, counted=1" 0 "review-evidence counted=1 rejected=0"
 
+    echo "--- Source 4 が失敗しても、結果が大きくても、exit code は決まる ---"
+    FAKE_BLOCK_WHERE=none
+    run_check 123 --latest-only --json --evidence "$SB/missing.txt"
+    want_json "the helper fails (exit 2): a stale review is still exit 2 and the JSON says why" 2 \
+        '.stale == true and .review_evidence.counted == null and .review_evidence.rejected == null
+         and .review_evidence.incomplete == true
+         and (.review_evidence.error | contains("cannot read --evidence"))'
+    want_err_count "the helper fails (exit 2): exactly one review-evidence line on stderr" 2 1 '^review-evidence'
+    FAKE_BOT_MUST_FIX=1
+    run_check 123 --json --evidence "$SB/missing.txt"
+    want_json "the helper fails with a MUST FIX: still exit 1" 1 \
+        '.must_fix == 1 and (.review_evidence.error | contains("cannot read --evidence"))'
+    FAKE_BOT_MUST_FIX=0
+    # a helper that dies: a copy of the script with a lib/review_evidence.py that exits 7
+    mkdir -p "$SB/crash/lib" || die "the crashing helper could not be prepared" "$SB/crash"
+    cp "$CHECK" "$SB/crash/" || die "the script could not be copied" "$CHECK"
+    printf '#!/usr/bin/env python3\nimport sys\nsys.exit(7)\n' >"$SB/crash/lib/review_evidence.py"
+    UNDER_TEST="$SB/crash/check-pr-reviews.sh"
+    run_check 123 --latest-only
+    want "a helper that dies (exit 7): Source 4 counted nothing; a stale review is still exit 2" 2 \
+        "review-evidence counted=0 rejected=0 incomplete=1"
+    want_err "a helper that dies: one line on stderr says the exit status" 2 \
+        "review-evidence: lib/review_evidence.py exited 7"
+    run_check 123 --json
+    want_json "a helper that dies: the JSON names it and Source 4 is incomplete" 0 \
+        '.review_evidence.error == "lib/review_evidence.py exited 7" and .review_evidence.incomplete == true
+         and .review_evidence.counted == 0'
+    UNDER_TEST="$CHECK"
+    # a 1 MiB reviewer model: the result is far longer than a command line may be
+    HUGE=$(head -c 1048576 /dev/zero | tr '\0' x)
+    block_file huge "$({ head -n 2 <<<"$FAKE_BLOCK"; printf 'Reviewer-Model: %s\n' "$HUGE"
+        tail -n +4 <<<"$FAKE_BLOCK"; })"
+    FAKE_BLOCK_WHERE=reviews
+    FAKE_BLOCK_FILE="$SB/huge.json"
+    run_check 123 --latest-only --json
+    want_json "a 1 MiB reviewer model with a stale review: the JSON is still printed, exit 2" 2 \
+        '.stale == true and .review_evidence.counted == 0 and .review_evidence.rejected == 1
+         and (.review_evidence.blocks[0].reviewer_model | length) == 1048576'
+    run_check 123 --latest-only
+    want "a 1 MiB reviewer model without --json: a stale review is still exit 2" 2 \
+        "review-evidence counted=0 rejected=1"
+    FAKE_BLOCK_FILE="$SB/block.json"
+    FAKE_BLOCK_WHERE=none
+    # no python3 on PATH: Source 4 cannot run, and the exit code is still the review's
+    mkdir "$SB/nopy" || die "the directory without python3 could not be created" "$SB/nopy"
+    for tool in bash jq dirname grep sed awk head tail cat mktemp rm; do
+        path="$(command -v "$tool")" && ln -s "$path" "$SB/nopy/$tool"
+    done
+    CHECK_PATH="$SB/bin:$SB/nopy"
+    run_check 123 --latest-only --json
+    want_json "--json without python3: one document that says why; a stale review is still exit 2" 2 \
+        '.error == "python3 is required for --json" and .stale == true
+         and .review_evidence.counted == 0 and .review_evidence.incomplete == true
+         and (.review_evidence.error | contains("python3"))'
+    want_err "without python3: one line on stderr" 2 \
+        "review-evidence: python3 or lib/review_evidence.py is missing next to this script"
+    CHECK_PATH=""
+
     echo "--- usage と /bin/bash ---"
     run_check
     want_err "no PR number: usage on stderr, exit 1, names --evidence" 1 "[--evidence <file>]..."
     run_check 123 --evidence
-    want_err "--evidence without a path: exit 1" 1 "--evidence needs a file path"
+    want_err "--evidence without a path: usage on stderr, exit 1" 1 "--evidence needs a file path"
+    run_check 123 --evidence --json
+    want_err "--evidence followed by a flag: usage on stderr, exit 1" 1 "[--evidence <file>]..."
+    want_err "--evidence followed by a flag: nothing ran" 1 "--evidence needs a file path"
+    want_err_not "--evidence followed by a flag: the PR was not read" 1 "=== PR #123"
     if [ -x /bin/bash ]; then
+        FAKE_BLOCK_WHERE=reviews
         SH=/bin/bash
         run_check 123
         want "the same under /bin/bash ($( /bin/bash --version 2>/dev/null | head -1 | cut -d' ' -f4-)): counted=1" 0 \
@@ -524,30 +999,45 @@ Findings: critical=0 high=0 medium=1 low=0"
     echo "=== c. 赤の確かめ（Source 4 の無い版は counted=1 を出さない）==="
     # まず origin/develop から直す前の版を取り出す。取り出せない（浅い clone）か、既に
     # Source 4 を持つ（この変更が着地した後）場合は、現版から Source 4 の節を除いたものを
-    # 使う。どちらを使ったかは結果の行に出す。
-    OLD="$SB/check-pr-reviews.before.sh"
-    if git -C "$ROOT" show origin/develop:scripts/check-pr-reviews.sh >"$OLD" 2>/dev/null \
-        && ! grep -q '^# --- Source 4' "$OLD" && ! cmp -s "$OLD" "$CHECK"; then
-        ORIGIN="origin/develop ($(git -C "$ROOT" rev-parse --short origin/develop))"
+    # 使う。GIT_NO_LAZY_FETCH=1 は、object が無いときに network へ取りに行かないため。
+    BEFORE="$SB/check-pr-reviews.before.sh"
+    if GIT_NO_LAZY_FETCH=1 git -C "$ROOT" show origin/develop:scripts/check-pr-reviews.sh >"$BEFORE" 2>/dev/null \
+        && ! grep -q '^# --- Source 4' "$BEFORE" && ! cmp -s "$BEFORE" "$CHECK"; then
+        ORIGIN="origin/develop ($(GIT_NO_LAZY_FETCH=1 git -C "$ROOT" rev-parse --short origin/develop))"
     else
-        ORIGIN="the current script with its Source 4 section removed (origin/develop does not provide the pre-change script here)"
-        awk '/^# --- Source 4: /{gone = 1} /^# --- Summary ---/{gone = 0} !gone' "$CHECK" >"$OLD"
+        ORIGIN=""
     fi
+    FALLBACK="$SB/check-pr-reviews.without-source4.sh"
+    awk '/^# --- Source 4: /{gone = 1} /^# --- Summary ---/{gone = 0} !gone' "$CHECK" >"$FALLBACK"
+    # runs_source4 <script> — 実行の行に Source 4 かその helper があるとき 0。注釈行は見ない
+    # （header の comment には Source 4 と書いてあるので、全文を探すと代わりの版が必ず赤になる）。
+    runs_source4() { grep -v '^[[:space:]]*#' "$1" | grep -qE 'Source 4|review_evidence\.py'; }
+    # red_check <script> <label> — 直す前の版が偽物の gh で summary まで走り、件数の行を出さない事
+    red_check() {
+        UNDER_TEST="$1"
+        run_check 123
+        UNDER_TEST="$CHECK"
+        if ! bash -n "$1" 2>/dev/null; then
+            bad "$2 does not parse" "$(flat "$ERR")"
+        elif runs_source4 "$1"; then
+            bad "$2 still runs Source 4" "the red check would prove nothing"
+        elif [ "$RC" -ne 0 ] || ! grep -qF "=== Summary ===" <<<"$OUT"; then
+            bad "$2 did not run to its summary on the fake gh" \
+                "rc=$RC; stdout: $(flat "$OUT"); stderr: $(flat "$ERR")"
+        elif grep -qF "review-evidence counted=" <<<"$OUT"; then
+            bad "$2 prints a review-evidence line" "the red check would prove nothing; stdout: $(flat "$OUT")"
+        else
+            ok "$2 runs to its summary and prints no review-evidence line"
+        fi
+    }
     FAKE_BLOCK_WHERE=reviews
-    UNDER_TEST="$OLD"
-    run_check 123
-    UNDER_TEST="$CHECK"
-    if ! bash -n "$OLD" 2>/dev/null; then
-        bad "the pre-change script does not parse" "$(flat "$OUT")"
-    elif grep -q 'Source 4' "$OLD"; then
-        bad "the pre-change script still has Source 4" "the red check would prove nothing"
-    elif [ "$RC" -ne 0 ] || ! grep -qF "=== Summary ===" <<<"$OUT"; then
-        bad "the pre-change script did not run to its summary on the fake gh" "rc=$RC; stdout: $(flat "$OUT"); stderr: $(flat "$ERR")"
-    elif grep -qF "review-evidence counted=" <<<"$OUT"; then
-        bad "the pre-change script prints a review-evidence line" "the red check would prove nothing; stdout: $(flat "$OUT")"
+    if [ -n "$ORIGIN" ]; then
+        red_check "$BEFORE" "pre-change script ($ORIGIN)"
     else
-        ok "pre-change script ($ORIGIN) runs to its summary and prints no review-evidence line"
+        echo "note: origin/develop does not provide the pre-change script here; the script below stands in"
     fi
+    # 代わりの版は、origin/develop が何であっても毎回確かめる（着地後はこれだけが残る）。
+    red_check "$FALLBACK" "the current script without its Source 4 section"
     run_check 123
     want "the same fake gh on the current script: counted=1" 0 "review-evidence counted=1 rejected=0"
 fi
@@ -555,8 +1045,8 @@ fi
 # ---------------------------------------------------------------------------------------------
 echo ""
 echo "=== d. 赤の確かめ（単体）: 規則を 1 つずつ壊すと a が落ちる ==="
-# この試験自身を、壊した review_evidence.py に対して走らせ直す。各変異で、指名した検査が
-# 落ちることを実測する（落ち方も見る。別の検査が落ちただけでは足りない）。
+# この試験自身を、壊した review_evidence.py に対して走らせ直す。各変異で、指名した検査だけを
+# 走らせて（REVIEW_EVIDENCE_FOCUS）、それが落ちることを実測する。
 if [ -n "${IN_MUTANT:-}" ]; then
     : # 巻き返さない
 else
@@ -580,8 +1070,9 @@ else
         local name="$1" must_fail="$2" mut="$SB/review_evidence.$1.py"
         if ! mutate "$name" "$3" "$4"; then
             bad "mutation $name could not be applied" "the anchor is not in review_evidence.py; update the mutation"
-        elif REVIEW_EVIDENCE_TOOL="$mut" IN_MUTANT=1 bash "$0" >"$SB/mutant.out" 2>&1; then
-            bad "mutant $name stays green" "section a does not detect it"
+        elif REVIEW_EVIDENCE_TOOL="$mut" REVIEW_EVIDENCE_FOCUS="$must_fail" IN_MUTANT=1 bash "$0" \
+            >"$SB/mutant.out" 2>&1; then
+            bad "mutant $name stays green" "the check named below passed against the mutant, or no check carries that name: ${must_fail}"
         elif grep -qF "FAIL: ${must_fail}" "$SB/mutant.out"; then
             ok "mutant $name goes red at: ${must_fail}"
         else
@@ -589,15 +1080,36 @@ else
         fi
     }
     red_if same-model "rejected: the author's own model, even with a reason" \
-        'if model_name(reviewer).lower() == model_name(author).lower():' 'if False:'
+        'if model_name(reviewer).casefold() == model_name(author).casefold():' 'if False:'
     red_if author-unknown "rejected: Author-Model unknown" \
-        'if author.lower() == "unknown":' 'if False:'
+        'if author.casefold() == "unknown":' 'if False:'
     red_if head "rejected: Reviewed-Head is another commit" \
         'if head_seen != head:' 'if False:'
     red_if read-only "rejected: Read-Only is the value of another tool" \
         'if keys["Read-Only"] != READ_ONLY_FOR_TOOL[tool]:' 'if False:'
     red_if vendor-prefix "counted: same vendor, another model, reason given" \
         '("glm", "zhipu"),' '("glx", "zhipu"),'
+    red_if subagent-tool "rejected: claude-code is a Claude Code subagent: the same-vendor fallback does not count" \
+        'if keys["Reviewer-Tool"] == "claude-code":' 'if False:'
+    red_if model-space "rejected: a space in the reviewer's model name, even with a reason" \
+        'space = whitespace_in(name)' 'space = None'
+    red_if casefold "rejected: the author's model spelled with a long s, even with a reason" \
+        'if model_name(reviewer).casefold() == model_name(author).casefold():' \
+        'if model_name(reviewer).lower() == model_name(author).lower():'
+    red_if reason-space "rejected: same vendor, another model, a reason of full-width spaces only" \
+        'if not keys.get("Same-Vendor-Reason", "").strip():' 'if not keys.get("Same-Vendor-Reason", ""):'
+    red_if value-space "rejected: a mandatory key whose value is full-width spaces only" \
+        'empty = [key for key in MANDATORY_KEYS if not keys[key].strip()]' \
+        'empty = [key for key in MANDATORY_KEYS if not keys[key]]'
+    red_if evidence-size "a --evidence file over 1 MiB is not read: exit 2, names the path and the size" \
+        'EVIDENCE_LIMIT = 1 << 20' 'EVIDENCE_LIMIT = 1 << 40'
+    red_if evidence-kind "--evidence /dev/null: exit 2, it is not a regular file" \
+        'if not stat.S_ISREG(status.st_mode):' 'if False:'
+    red_if bodies-joined "two comments, each with half of the block: counted=0, no block spans comments" \
+        'return [("%s[%d]" % (path, index), body) for index, body in enumerate(bodies)]' \
+        'return [(path, "\n".join(bodies))]'
+    red_if incomplete "--incomplete: the count line ends with incomplete=1" \
+        'lines.append(summary + " incomplete=1")' 'lines.append(summary)'
 fi
 
 echo ""
