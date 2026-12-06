@@ -37,7 +37,7 @@ runtime can execute them.
 | Events covered | 7 (`SessionStart`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PreCompact`, `UserPromptSubmit`, `Stop`) |
 | Registered entries | 29 (the pinned count is `docs/CANONICAL-STATE.md`, link-tested by `tests/test-pairs-link.sh` pair13) |
 | Hard blocks (exit 2 possible) | 4 (+ the H17 common control, which blocks via JSON `permissionDecision: deny` / `decision: block`) |
-| Archived in `_unused/` | 62 scripts (56 retired by ADR-006 + 6 from earlier retirements) + the whole former `gate-modes/` directory |
+| Archived in `_unused/` | Standalone retired hooks used by `setup.sh` for pruning |
 
 `TaskCompleted` gating was retired (ADR-006). `Stop` is registered again since
 2026-10-14 for the **H17 common control** (aidd-governance#174): the same
@@ -192,14 +192,14 @@ Not registered in `settings.json`. Invoke manually.
 
 ## _unused/ Archive
 
-`hooks/_unused/` holds every hook retired by [ADR-006](../docs/adr/006-minimal-safety-net.md)
-(56 scripts) plus the entire former `hooks/gate-modes/` dispatcher
-architecture (`pre-create.sh`, `pre-merge.sh`, `post-push.sh`, `stop.sh`,
-`verify.sh`, `cleanup.sh`, `common.sh`), kept for traceability but **not
-registered** and **not copied** by `setup.sh`.
+`hooks/_unused/` holds standalone retired hooks, including those retired
+by [ADR-006](../docs/adr/006-minimal-safety-net.md). `setup.sh` uses those
+filenames to prune old installations. The former `gate-modes/` modules
+have been removed from the repository. `setup.sh` prunes the deployed
+`gate-modes/` directory by name.
 
-This includes the entire former PR review/CI merge-gate stack
-(`pr-ci-review-gate.sh` + `gate-modes/*`, `block-merge-without-ci.sh`,
+This includes standalone files from the former PR review/CI merge-gate stack
+(`pr-ci-review-gate.sh`, `block-merge-without-ci.sh`,
 `block-merge-without-review.sh`, `pr-merge-claude-review-gate.sh`,
 `enforce-review-reading.sh`, `inject-claude-review-*`), the factcheck
 suite, the context-budget suite, the Codex single-call gate
@@ -219,8 +219,17 @@ state-file tampering pair, `protect-linter-config.sh`,
 listed by `ls hooks/_unused/`.
 
 **Do not re-register these in `settings.json`.** They remain on disk so
-the reduction is self-documenting and reversible if a future incident
-justifies reinstating a specific gate. If you do reinstate one, add it
+the reduction is self-documenting, and `setup.sh` uses their names to
+delete stale installed copies. The shared `gate-modes/` modules were
+removed, so the hooks that depend on `gate-modes/` (they `source`
+`gate-modes/common.sh` or a mode script)
+(`enforce-review-reading.sh`, `block-merge-without-review.sh`,
+`block-merge-without-ci.sh`, `pr-merge-claude-review-gate.sh`,
+`post-merge-close-issues.sh`, `post-pr-create-review-trigger.sh`,
+`enforce-soak-time.sh`, `inject-claude-review-on-checks.sh`,
+`pr-ci-review-gate.sh`) no longer run as they are; reinstating one of
+them starts from the git history before the removal (the retirement is
+#266). If you do reinstate one, add it
 back through the normal path (script → `setup.sh` copy → `settings.json`
 registration → verified firing) per `rules/hook-deployment.md`.
 

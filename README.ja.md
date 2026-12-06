@@ -279,8 +279,7 @@ hook ごとの詳細（イベント、matcher、用途）は [hooks/README.md](h
 - `tool-failure-recovery.sh` — ツール失敗時のエラー回復ガイダンス（PostToolUseFailure）
 - `pre-compact-context-save.sh` — コンパクション前に重要コンテキストを保存（PreCompact）
 
-ADR-006 で廃止した 56 スクリプト（レビュー/CI マージゲート一式、ファクトチェック群、コンテキスト予算群、Codex 単一呼び出しゲート、state-file 改ざん防止群など）と、旧 `hooks/gate-modes/` ディスパッチャ一式は `hooks/_unused/` へ移動済みです（過去の廃止分と合わせ計 62 本）。廃止リストと理由は
-[hooks/README.md#_unused-archive](hooks/README.md#_unused-archive) と ADR-006 を参照。
+ADR-006 でレビューと CI のローカルマージゲート、ファクトチェック群、コンテキスト予算群、Codex 単一呼び出しゲート、state-file 改ざん防止群などを廃止しました。旧 `gate-modes/` のモジュールはリポジトリから削除済みです。`setup.sh` は `hooks/_unused/` に残る退役 hook のファイル名を使い、過去のインストール先から対応する hook を削除します。詳細は [hooks/README.md#_unused-archive](hooks/README.md#_unused-archive) を参照してください。
 
 ## Hook Matcher 構文
 

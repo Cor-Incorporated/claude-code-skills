@@ -322,12 +322,12 @@ Rationale for the reduction from 72 registered commands down to 17:
 - `tool-failure-recovery.sh` — Error-recovery guidance on tool failure (PostToolUseFailure)
 - `pre-compact-context-save.sh` — Save critical context before compaction (PreCompact)
 
-56 previously-active scripts (the full review/CI merge-gate stack,
-factcheck suite, context-budget suite, Codex single-call gate, state-file
-tampering guards, and more) plus the entire former `hooks/gate-modes/`
-dispatcher architecture are retired to `hooks/_unused/`. See
-[hooks/README.md#_unused-archive](hooks/README.md#_unused-archive) for
-the full retired list and the rationale in ADR-006.
+ADR-006 retired the local review and CI merge gates, factcheck suite,
+context-budget suite, Codex single-call gate, and state-file tampering
+guards. The former `gate-modes/` modules have been removed from the
+repository. Standalone retired hooks in `hooks/_unused/` supply the
+filenames that `setup.sh` prunes from old installations. See
+[hooks/README.md#_unused-archive](hooks/README.md#_unused-archive) for details.
 
 ## Hook Matcher Syntax
 
