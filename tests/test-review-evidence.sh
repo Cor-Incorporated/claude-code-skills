@@ -492,7 +492,7 @@ other = "x" * ((16 << 20) - len(empty))
 Path(sys.argv[2]).write_bytes(json.dumps([other, block]).encode("ascii"))
 PY
         then
-            expect_result "$at_bodies_limit" 1 0 "[$bodies_limit_file[1]:1]" \
+            expect_result "$at_bodies_limit" 1 0 "[${bodies_limit_file}[1]:1]" \
                 --head "$HEAD" --bodies-json "$bodies_limit_file"
             # JSON の形を保ったまま上限を 1 byte 超える。
             printf '\n' >>"$bodies_limit_file"
