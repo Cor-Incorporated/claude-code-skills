@@ -198,8 +198,8 @@ _H5_STRUCT_DOC_RE='\.md$'
 # 1 パスが構造パスかを判定する。前方一致してから文書除外を引く 2 段。
 h5_is_structural_path() {
   local p="$1"
-  printf '%s' "$p" | grep -qE "$_H5_STRUCT_RE" || return 1
-  printf '%s' "$p" | grep -qiE "$_H5_STRUCT_DOC_RE" && return 1
+  grep -qE "$_H5_STRUCT_RE" <<<"$(printf '%s' "$p")" || return 1
+  grep -qiE "$_H5_STRUCT_DOC_RE" <<<"$(printf '%s' "$p")" && return 1
   return 0
 }
 
@@ -231,14 +231,14 @@ fi
 # strip can be retired; the heading strip retires with the template's
 # "block-capable guard" heading (same pair row checks that heading).
 PR_BODY_DECL="$(printf '%s\n' "$PR_BODY" | grep -vE '^[[:space:]]*[-*+] \[ \]|^[[:space:]]*#{1,6}[[:space:]]' || true)"
-if printf '%s' "$PR_BODY_DECL" | grep -qiE 'H5-guard:\s*yes|ブロック権限|完了判定検証器|block-capable guard'; then
+if grep -qiE 'H5-guard:\s*yes|ブロック権限|完了判定検証器|block-capable guard' <<<"$(printf '%s' "$PR_BODY_DECL")"; then
   is_guard_pr=1
 fi
 # H5-guard: no may only clear the flag when NO structural path is touched.
 # Previously the denylist was a subset (hooks/*.sh|hooks/lib|settings) so
 # scripts/** and .github/workflows/** could self-exempt — that hole is closed.
-if printf '%s' "$PR_BODY_DECL" | grep -qiE 'H5-guard:\s*no' \
-  && ! printf '%s' "$PR_BODY_DECL" | grep -qiE 'H5-guard:\s*yes'; then
+if grep -qiE 'H5-guard:\s*no' <<<"$(printf '%s' "$PR_BODY_DECL")" \
+  && ! grep -qiE 'H5-guard:\s*yes' <<<"$(printf '%s' "$PR_BODY_DECL")"; then
   if ! h5_diff_has_structural_path; then
     is_guard_pr=0
   fi
@@ -264,7 +264,7 @@ if [[ -f "$E2E_PATHS_FILE" ]]; then
     done <<<"$DIFF_FILES"
   done <"$E2E_PATHS_FILE"
 fi
-if printf '%s\n' "$DIFF_FILES" | grep -qxF '.aidd-e2e-paths'; then
+if grep -qxF '.aidd-e2e-paths' <<<"$(printf '%s\n' "$DIFF_FILES")"; then
   is_e2e_pr=1
 fi
 
@@ -325,7 +325,7 @@ fi
 h8_docs=()
 while IFS= read -r f; do
   [[ -z "$f" ]] && continue
-  if printf '%s' "$f" | grep -qE "$_H8_DOC_RE" && [[ -f "$f" ]]; then
+  if grep -qE "$_H8_DOC_RE" <<<"$(printf '%s' "$f")" && [[ -f "$f" ]]; then
     h8_docs+=("$f")
   fi
 done <<<"$(printf '%s\n' "$DIFF_FILES")"
@@ -509,7 +509,7 @@ h5_acl_change_gate() {
     return 0
   fi
 
-  if printf '%s' "$PR_BODY_EVIDENCE" | grep -qE '(^|[[:space:]])ACL-CHANGE:[[:space:]]*\S.{19,}'; then
+  if grep -qE '(^|[[:space:]])ACL-CHANGE:[[:space:]]*\S.{19,}' <<<"$(printf '%s' "$PR_BODY_EVIDENCE")"; then
     log "H5-ACL-PASS: アクセス制御面 ${#touched[@]} 件の変更に ACL-CHANGE の明示承認がある"
     printf '  %s\n' "${touched[@]}"
     return 0
@@ -531,7 +531,7 @@ h5_repair_family_gate() {
   # fix 型の PR か（base..head の commit subject で判定）
   local subjects
   subjects="$(git log --format='%s' "$BASE_REF..$HEAD_REF" 2>/dev/null || true)"
-  printf '%s\n' "$subjects" | grep -qiE '^(fix|hotfix)(\(|:)' || return 0
+  grep -qiE '^(fix|hotfix)(\(|:)' <<<"$(printf '%s\n' "$subjects")" || return 0
 
   local family paths
   paths="$(printf '%s\n' "$DIFF_FILES" | grep -v '^$' || true)"
@@ -734,7 +734,7 @@ missing=()
 # Fall back to Japanese/English section content of sufficient length.
 has_marker() {
   local key="$1"
-  printf '%s' "$PR_BODY_EVIDENCE" | grep -qiE "(^|[[:space:]])H5-${key}:[[:space:]]*\\S.{8,}"
+  grep -qiE "(^|[[:space:]])H5-${key}:[[:space:]]*\\S.{8,}" <<<"$(printf '%s' "$PR_BODY_EVIDENCE")"
 }
 
 has_section_content() {
@@ -761,8 +761,8 @@ neg_ok=0
 has_marker "NEGATIVE" && neg_ok=1
 has_section_content '陰性テスト|negative[[:space:]-]?test' && neg_ok=1
 if [[ "$neg_ok" -eq 0 ]]; then
-  if printf '%s' "$PR_BODY_EVIDENCE" | grep -qiE '(陰性テスト|negative[[:space:]-]?test)' \
-    && printf '%s' "$PR_BODY_EVIDENCE" | grep -qiE '(red 実測|exit[[:space:]]*[12]|FAILED|known-bad|inject)'; then
+  if grep -qiE '(陰性テスト|negative[[:space:]-]?test)' <<<"$(printf '%s' "$PR_BODY_EVIDENCE")" \
+    && grep -qiE '(red 実測|exit[[:space:]]*[12]|FAILED|known-bad|inject)' <<<"$(printf '%s' "$PR_BODY_EVIDENCE")"; then
     neg_ok=1
   fi
 fi
@@ -772,7 +772,7 @@ fi
 has_ledger_body=0
 has_marker "LEDGER" && has_ledger_body=1
 has_section_content '台帳|ledger|防御台帳' && has_ledger_body=1
-printf '%s' "$PR_BODY_EVIDENCE" | grep -qiE 'aidd_ledger_append|guard-ledger\.jsonl' && has_ledger_body=1
+grep -qiE 'aidd_ledger_append|guard-ledger\.jsonl' <<<"$(printf '%s' "$PR_BODY_EVIDENCE")" && has_ledger_body=1
 has_ledger_code=0
 while IFS= read -r f; do
   [[ -z "$f" || ! -f "$f" ]] && continue
@@ -782,7 +782,8 @@ while IFS= read -r f; do
   fi
 done <<<"$(printf '%s\n' "$DIFF_FILES" | grep -E '^hooks/|^scripts/h5' || true)"
 if [[ "$has_ledger_body" -eq 0 && "$has_ledger_code" -eq 0 ]]; then
-  if printf '%s\n' "$DIFF_FILES" | grep -q 'h5-admission' && printf '%s' "$PR_BODY_EVIDENCE" | grep -qiE '台帳|ledger'; then
+  if grep -q 'h5-admission' <<<"$(printf '%s\n' "$DIFF_FILES")" \
+    && grep -qiE '台帳|ledger' <<<"$(printf '%s' "$PR_BODY_EVIDENCE")"; then
     has_ledger_body=1
   fi
 fi
@@ -794,14 +795,14 @@ fi
 ret_ok=0
 has_marker "RETIRE" && ret_ok=1
 has_section_content '廃止条件|retirement' && ret_ok=1
-if printf '%s' "$PR_BODY_EVIDENCE" | grep -qiE '(廃止条件|retirement).{0,80}(90|発火ゼロ|FP|false.?positive|退役)'; then
+if grep -qiE '(廃止条件|retirement).{0,80}(90|発火ゼロ|FP|false.?positive|退役)' <<<"$(printf '%s' "$PR_BODY_EVIDENCE")"; then
   ret_ok=1
 fi
 [[ "$ret_ok" -eq 0 ]] && missing+=("retirement-condition")
 
 # ADR-002 subtraction gate: require retire PR MERGED (state, not string-only) OR explicit N/A
 sub_ok=0
-if printf '%s' "$PR_BODY_EVIDENCE" | grep -qiE 'H5-SUBTRACTION:\s*N/?A'; then
+if grep -qiE 'H5-SUBTRACTION:\s*N/?A' <<<"$(printf '%s' "$PR_BODY_EVIDENCE")"; then
   sub_ok=1
 fi
 retire_pr="$(printf '%s' "$PR_BODY" | grep -oiE 'H5-RETIRE-PR:[[:space:]]*[0-9]+' | head -1 | grep -oE '[0-9]+' || true)"
@@ -820,7 +821,7 @@ if [[ -n "$retire_pr" ]]; then
     missing+=("subtraction-pr-unverified")
   fi
 fi
-if [[ "$sub_ok" -eq 0 ]] && ! printf '%s' "${missing[*]-}" | grep -q subtraction; then
+if [[ "$sub_ok" -eq 0 ]] && ! grep -q subtraction <<<"$(printf '%s' "${missing[*]-}")"; then
   missing+=("subtraction-gate")
 fi
 
@@ -829,14 +830,16 @@ while IFS= read -r f; do
   [[ -z "$f" || ! -f "$f" ]] && continue
   [[ "$f" != hooks/* ]] && continue
   # crude: catch "|| true" / "|| :" after critical decision paths + "exit 0" in error handlers
-  if grep -nE '\|\|\s*(true|:)\s*$' "$f" | grep -qiE 'jq|curl|gh |git ' ; then
+  # Keep the file scan's exit status in the condition as well as its output.
+  if fail_open_lines="$(grep -nE '\|\|\s*(true|:)\s*$' "$f")" \
+    && grep -qiE 'jq|curl|gh |git ' <<<"$fail_open_lines"; then
     warn "possible fail-open (command || true) in $f — review manually"
   fi
 done <<<"$(printf '%s\n' "$DIFF_FILES")"
 
 if [[ -n "${missing[*]-}" ]]; then
   fail "admission fee incomplete: ${missing[*]}"
-  if printf '%s' "${missing[*]}" | grep -q 'subtraction'; then
+  if grep -q 'subtraction' <<<"$(printf '%s' "${missing[*]}")"; then
     fail "Required subtraction declaration: H5-SUBTRACTION: N/A OR H5-RETIRE-PR: <merged PR number>"
   fi
   fail "Required: (1) 陰性テスト red 実測記録 (2) H6 台帳配線 (3) 廃止条件宣言 — in PR body and/or code"
