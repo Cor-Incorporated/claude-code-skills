@@ -114,9 +114,9 @@ a same-vendor read.
 
 The location of the private evidence ledger is an open decision. Until it is
 set, the full record is kept in a private repository chosen by the
-maintainers, and the PR comment carries its id: the SHA-256 of the full
-record, which names neither the repository nor the path where it is kept. Once the counting script accepts `--evidence <file>` (a separate
-change), it reads the block from the pull request and the ledger.
+maintainers. Keep the ledger repository and file path private, and post the
+SHA-256 of the full evidence file on a
+`Review-Evidence-Id: <64 lowercase hex characters>` line in the PR comment.
 
 ### Writer concurrency and enforcement
 
@@ -125,8 +125,10 @@ readers are outside the writer count.
 
 Run [`scripts/check-pr-reviews.sh`](../../scripts/check-pr-reviews.sh) manually
 to count reviews under the [ADR-006](006-minimal-safety-net.md) policy.
-A separate change will add `--evidence <file>` for passing the local
-Review-Evidence v1 block to the script.
+Pass a local file containing Review-Evidence v1 blocks with
+`--evidence <file>`. The script considers its blocks for counting only when
+a `Review-Evidence-Id` line in a post on the same pull request matches the
+file's SHA-256.
 
 ## Alternatives considered
 

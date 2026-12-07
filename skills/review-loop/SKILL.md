@@ -64,7 +64,8 @@ gh pr checks {PR_NUMBER}
 bash ~/.claude/scripts/check-pr-reviews.sh {PR_NUMBER}
 ```
 
-このスクリプトは以下の3箇所全てを確認する:
+このスクリプトは以下の3箇所の投稿を取得し、通常の指摘と Source 4 の Review-Evidence v1 を確認する。
+
 1. `gh api repos/{owner}/{repo}/pulls/{pr}/reviews` — レビューbody
 2. `gh api repos/{owner}/{repo}/pulls/{pr}/comments` — インラインコメント
 3. `gh api repos/{owner}/{repo}/issues/{pr}/comments` — レビューサマリ（issue comments）
@@ -77,10 +78,10 @@ claude-review は以下の3つの方法でコメントを残す:
 
 #### Source 4: Review-Evidence v1
 
-3箇所の全ページを `gh api --paginate` で取得し、投稿者を問わず、塊を投稿ごとに検査する。塊の行は重大度の集計から除外する。公開リポジトリでは証跡の全項目をローカルに保存し、`--evidence` で渡す。1ファイルを1投稿として扱う。通常ファイルで上限は 1 MiB。複数ファイルを渡すときは `--evidence` を繰り返す。
+3箇所の全ページを `gh api --paginate` で取得し、投稿者を問わず、塊を投稿ごとに検査する。塊の行は通常の指摘の集計から除外し、数えた証跡の critical・high・medium を MUST FIX に加える。公開リポジトリでは証跡の全項目をローカルに保存し、`--evidence <file>` で渡す。1ファイルを1投稿として扱う。通常ファイルで上限は 1 MiB。同じ PR の投稿にファイルの SHA-256 と一致する `Review-Evidence-Id: <64 桁の小文字16進>` の行がある場合にだけ、ファイルの塊を集計対象にする。複数ファイルを渡すときは `--evidence` を繰り返す。
 
 ```bash
-bash ~/.claude/scripts/check-pr-reviews.sh {PR_NUMBER} --evidence <file> --json
+bash ~/.claude/scripts/check-pr-reviews.sh {PR_NUMBER} --evidence <file> --require-evidence --json
 ```
 
 集計行は `review-evidence counted=<n> rejected=<m>`。塊の書式と第二読者の条件は [ADR-008](../../docs/adr/008-second-reader-by-condition.md) を参照。`Reviewed-Head` は PR の head と40桁の小文字16進で完全一致し、`Read-Only` は `Reviewer-Tool` に対応する値を使う。モデル名は provider 接頭辞を外した後に空白のない名前を使い、大文字小文字を区別せずに比較する。
@@ -88,7 +89,12 @@ bash ~/.claude/scripts/check-pr-reviews.sh {PR_NUMBER} --evidence <file> --json
 - 人が書いた変更は `Author-Model: human` を使い、レビュー側の vendor によらずモデル条件を満たす。
 - モデルが書いた変更は書き手とレビュー側の vendor が判明していることが条件。別 vendor を使う。同じ vendor の別モデルを使う場合は、`Same-Vendor-Reason` と Claude Code のサブエージェント以外の適格な起動方法が必要。
 
-取得エラーは失敗した API ごとに `review-evidence: fetch failed: <endpoint> (exit <n>)` と stderr に出る。取得や検査が不完全な場合は集計行に `incomplete=1` が付く。`--json` の stdout は JSON 文書1つで、失敗時は `review_evidence.incomplete` が `true` になり、`review_evidence.error` に理由が入る。レビューの終了コードは `--latest-only` で古いレビューを検出した場合は `2`、MUST FIX が残る場合は `1`。
+取得エラーは失敗した API ごとに `review-evidence: fetch failed: <endpoint> (exit <n>)` と stderr に出る。取得や検査が不完全な場合は集計行に `incomplete=1` が付く。末尾の証跡判定行には、集計が0件なら `No second-reader evidence counted`、取得や検査が不完全なら `Second-reader evidence incomplete` が出る。`--json` は JSON 文書1つを stdout に、通常の行を stderr に出す。証跡が不完全な場合は `review_evidence.incomplete` が `true` になり、`review_evidence.error` に理由が入る。
+
+- `--evidence` にファイルのパスを指定しなければ入力エラーで終了コードは `2`。
+- `--latest-only` で古いレビューを検出した場合は `2`。MUST FIX が残る場合は `1`。
+- 上記に該当せず、`--require-evidence` を付けて証跡が0件か不完全な場合は `3`。
+- 上記に該当せず、`--evidence` に指定したファイルを読めない場合は入力エラーで `2`。
 
 ### Step 3: 最新レビューの指摘内容を取得
 ```bash

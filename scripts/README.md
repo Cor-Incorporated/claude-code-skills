@@ -4,7 +4,7 @@
 
 書いた model と別 vendor の model を既定とし、条件を満たす起こし方で新しい読み取り専用セッションを起動する。書き手は prompt に差分範囲・試験コマンド・生出力を載せる。起こし方と証跡の条件は [ADR-008](../docs/adr/008-second-reader-by-condition.md) を参照。
 
-レビューの集計には [`scripts/check-pr-reviews.sh`](check-pr-reviews.sh) を手動で実行する。ローカルの証跡 file を渡す `--evidence <file>` は別の変更で追加する。
+レビューの集計には [`scripts/check-pr-reviews.sh`](check-pr-reviews.sh) を手動で実行する。ローカルの証跡 file は `--evidence <file>` で渡す。同じ PR の投稿に file の SHA-256 と一致する `Review-Evidence-Id: <64 桁の小文字16進>` の行がある場合にだけ、その file の塊を集計対象にする。
 
 Codex のレビューを明示的に求められたときは、任意のユーティリティとして `codex-parallel.sh --review` を使える。
 
