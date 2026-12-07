@@ -137,12 +137,12 @@ if [ "$rc" -eq 1 ]; then ok "opencode2 stops the pin list at an indented closing
 printf 'const PINNED = [\n  "XDG_CONFIG_HOME",\n]\nconst OTHER = [\n  "OPENCODE_CONFIG_DIR",\n]\nprocess.exit(5)\n' >"$SB/oc2/partial-guard.js"
 o="$(env $OC2 OPENCODE_GUARDRAILS_BIN="$SB/oc2/partial-guard.js" bash "$L" run x 2>&1)"; rc=$?
 if [ "$rc" -eq 1 ]; then ok "opencode2 reads only the pin list (the name in another list does not count)"; else bad "opencode2 partial guard: rc=$rc [$o]"; fi
-mkdir -p "$SB/Developer/opencode/.git"
-o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 bash "$L" run x 2>&1)"; rc=$?
+# each fork case gets its own HOME under $SB (removed by the EXIT trap), so no case depends on another's leftovers
+H1="$SB/home-missing-pin"; mkdir -p "$H1/Developer/opencode/.git"
+o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 HOME="$H1" bash "$L" run x 2>&1)"; rc=$?
 if [ "$rc" -eq 1 ] && printf '%s' "$o" | grep -q 'guardrails-pin.*although the Cor fork is checked out'; then ok "opencode2 refuses to run bare when the fork is checked out but the pinned worktree is missing"; else bad "opencode2 missing pin: rc=$rc [$o]"; fi
-rm -rf "$SB/Developer"
 # the default pinned worktree: detached runs, a branch or a symlink is refused (a real git worktree of a fake fork)
-F="$SB/Developer/opencode"; PIN="$F/.worktrees/opencode/guardrails-pin"
+H2="$SB/home-pin"; F="$H2/Developer/opencode"; PIN="$F/.worktrees/opencode/guardrails-pin"; OC2="$OC2 HOME=$H2"
 mkdir -p "$F/packages/guardrails/bin" && cp "$SB/oc2/new-guard.js" "$F/packages/guardrails/bin/opencode-guardrails"
 git -C "$F" init -q && git -C "$F" -c user.email=t@t -c user.name=t add -A && git -C "$F" -c user.email=t@t -c user.name=t commit -qm init
 git -C "$F" worktree add -q --detach "$PIN" HEAD
@@ -154,7 +154,6 @@ if [ "$rc" -eq 1 ] && printf '%s' "$o" | grep -q 'is on a branch'; then ok "open
 git -C "$F" worktree remove -f "$PIN" && ln -s "$F" "$PIN"
 o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 bash "$L" run x 2>&1)"; rc=$?
 if [ "$rc" -eq 1 ] && printf '%s' "$o" | grep -q 'is a symlink'; then ok "opencode2 refuses a symlink in place of the pinned worktree"; else bad "opencode2 symlink pin: rc=$rc [$o]"; fi
-rm -rf "$SB/Developer"
 pin='.worktrees/opencode/guardrails-pin'
 grep -qF "$pin/packages/guardrails/bin/opencode-guardrails" "$L" && grep -qF "oc_pin=\"\$oc_fork/$pin\"" "$ROOT/setup.sh" && grep -qF 'worktree add --detach "$oc_pin" origin/dev' "$ROOT/setup.sh" && ok "opencode2 default and setup.sh name the same pinned worktree, created detached from origin/dev" || bad "opencode2 default and setup.sh disagree on the pinned worktree"
 # setup.sh deploys both launchers when ~/.local/bin exists
