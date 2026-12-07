@@ -12,14 +12,9 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HOOK="$ROOT/hooks/lane-launch-gate.sh"
-SB="$(mktemp -d)"
+SB="$(mktemp -d "${TMPDIR:-/tmp}/lane-launch-gate.XXXXXXXX")" || exit 1
 trap 'rm -rf "$SB"' EXIT
 export AIDD_LEDGER_SOURCE=test
-REAL_HOME="$HOME"   # HOME を差し替える前に捕まえる（#88 の breaker 探索に使う）
-export HOME="$SB/home"
-mkdir -p "$HOME/.claude/hooks/lib"
-cp "$ROOT/hooks/lib/aidd-ledger.sh" "$HOME/.claude/hooks/lib/aidd-ledger.sh"
-LEDGER="$HOME/.claude/hooks/ledger/guard-ledger.jsonl"
 
 pass=0
 fail=0
@@ -36,6 +31,66 @@ run_gate() {
   shift 2
   payload "$cmd" | env "$@" bash "$hook" 2>"$SB/err"
 }
+
+check_declaration_launch() {
+  local label="$1" repo="$2" ledger="$3" out rc=0
+  out="$(run_gate "$HOOK" \
+    "git -C \"$repo\" worktree add \"$repo/.worktrees/lane/new\" -b feat/test origin/develop" \
+    LANE_BASE= LANE_BEHIND_LIMIT=0 LANE_BASEPOINT_ENFORCE=1 LANE_PATHS= \
+    AIDD_LEDGER_PATH="$ledger")" || rc=$?
+  if [ "$rc" -eq 0 ] &&
+    grep -Fq 'behind=0 (pre-launch, base_origin=declared base=origin/develop)' "$ledger"; then
+    ok "$label (exit=$rc, pre-launch base=origin/develop)"
+  else
+    bad "$label (expected exit=0 and pre-launch base=origin/develop, got exit=$rc)"
+    printf '%s\n' "$out"
+    cat "$SB/err"
+  fi
+}
+
+test_hook_base_declaration() {
+  local origin="$SB/declaration-origin.git" repo="$SB/declaration-clone"
+  local -x GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file
+  git init --quiet --bare --initial-branch=main "$origin" || return 1
+  git -C "$origin" fast-import --quiet <<'EOF' || return 1
+commit refs/heads/develop
+mark :1
+committer Fixture <fixture@example.invalid> 1 +0000
+data 4
+seed
+
+commit refs/heads/main
+committer Fixture <fixture@example.invalid> 2 +0000
+data 4
+main
+from :1
+M 100644 inline .aidd/lane-base
+data 8
+develop
+
+EOF
+  git clone --quiet --branch develop "$origin" "$repo" || return 1
+
+  echo "=== base declaration through lane-launch-gate ==="
+  check_declaration_launch 'committed declaration allows develop start' "$repo" "$SB/committed.jsonl"
+  mkdir "$repo/.aidd" || return 1
+  printf '%s\n' main >"$repo/.aidd/lane-base" || return 1
+  check_declaration_launch 'uncommitted declaration cannot change base' "$repo" "$SB/uncommitted.jsonl"
+  return 0
+}
+
+test_hook_base_declaration || exit 1
+if [ "${1:-}" = --declaration-only ]; then
+  printf '%s\n' "--- $pass passed, $fail failed (hook declaration) ---"
+  [ "$fail" -eq 0 ]
+  exit "$?"
+fi
+
+REAL_HOME="$HOME"   # HOME を差し替える前に捕まえる（#88 の breaker 探索に使う）
+export HOME="$SB/home"
+mkdir -p "$HOME/.claude/hooks/lib"
+cp "$ROOT/hooks/lib/aidd-ledger.sh" "$HOME/.claude/hooks/lib/aidd-ledger.sh"
+LEDGER="$HOME/.claude/hooks/ledger/guard-ledger.jsonl"
 
 ledger_has() {
   python3 - "$LEDGER" "$1" <<'PY'
