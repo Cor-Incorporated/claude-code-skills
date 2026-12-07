@@ -43,6 +43,17 @@ check_declaration_case() {
   fi
 }
 
+update_origin_declaration() {
+  local path="$1" value="$2" parent
+  parent="$(git -C "$origin" rev-parse refs/heads/main)" || return 1
+  {
+    printf '%s\n' 'commit refs/heads/main' 'committer Fixture <fixture@example.invalid> 3 +0000' \
+      'data 0' "from $parent" 'D .aidd/lane-base'
+    printf 'M 100644 inline %s\ndata %s\n%s\n\n' "$path" "${#value}" "$value"
+  } | git -C "$origin" fast-import --quiet || return 1
+  git -C "$declaration_worktree" fetch --quiet origin main
+}
+
 test_base_declaration() (
   local origin="$SB/declaration-origin.git" declaration_worktree="$SB/declaration-worktree"
   local declaration="$declaration_worktree/.aidd/lane-base"
@@ -66,36 +77,47 @@ from :1
 
 EOF
   git clone --quiet --branch develop "$origin" "$declaration_worktree" || exit 1
-  mkdir "$declaration_worktree/.aidd" || exit 1
 
   echo "=== base declaration ==="
-  printf ' \tdevelop \r\nmain\n' >"$declaration"
-  check_declaration_case 'valid declaration, pre-launch' basepoint-ref '' 0 \
+  mkdir "$declaration_worktree/.aidd" || exit 1
+  printf '%s\n' main >"$declaration"
+  check_declaration_case 'uncommitted declaration without a committed declaration is ignored' basepoint-ref '' 1 \
+    'base_origin=declared-ignored base=origin/main reason=missing fallback_base_origin=origin-head'
+  rm "$declaration" || exit 1
+
+  update_origin_declaration .aidd/lane-base $' \tdevelop \r\nmain\n' || exit 1
+  check_declaration_case 'committed declaration, pre-launch' basepoint-ref '' 0 \
     'base_origin=declared base=origin/develop'
-  printf %s develop >"$declaration"
-  check_declaration_case 'valid declaration without newline, worktree' basepoint '' 0 \
+  printf '%s\n' main >"$declaration"
+  check_declaration_case 'uncommitted declaration cannot override committed declaration' basepoint '' 0 \
     'base_origin=declared base=origin/develop'
-  check_declaration_case 'valid declaration, overlap' overlap '' 0 \
+  rm "$declaration" || exit 1
+  update_origin_declaration .aidd/lane-base develop || exit 1
+  check_declaration_case 'committed declaration without newline, worktree' basepoint '' 0 \
+    'base_origin=declared base=origin/develop'
+  check_declaration_case 'committed declaration, overlap' overlap '' 0 \
     'base_origin=declared base=origin/develop'
   check_declaration_case 'environment overrides declaration' basepoint-ref origin/main 1 \
     'base_origin=explicit base=origin/main'
 
-  printf '%s\n' feature/x >"$declaration"
+  update_origin_declaration .aidd/lane-base feature/x || exit 1
   check_declaration_case 'unsupported branch falls back' basepoint-ref '' 1 \
     'base_origin=declared-ignored base=origin/main reason=unsupported-branch fallback_base_origin=origin-head'
   git -C "$declaration_worktree" update-ref refs/tags/origin/master HEAD || exit 1
-  printf '%s\n' master >"$declaration"
+  update_origin_declaration .aidd/lane-base master || exit 1
   check_declaration_case 'missing remote branch falls back' basepoint-ref '' 1 \
     'base_origin=declared-ignored base=origin/main reason=missing-origin-ref fallback_base_origin=origin-head'
-  printf ' \t\n' >"$declaration"
+  update_origin_declaration .aidd/lane-base $' \t\ndevelop\n' || exit 1
   check_declaration_case 'empty declaration falls back' basepoint-ref '' 1 \
     'base_origin=declared-ignored base=origin/main reason=empty fallback_base_origin=origin-head'
-  rm "$declaration"
-  check_declaration_case 'missing declaration falls back' basepoint-ref '' 1 \
-    'base_origin=declared-ignored base=origin/main reason=missing fallback_base_origin=origin-head'
-  mkdir "$declaration" || exit 1
+  update_origin_declaration .aidd/lane-base/file develop || exit 1
   check_declaration_case 'unreadable declaration falls back' basepoint-ref '' 1 \
     'base_origin=declared-ignored base=origin/main reason=unreadable fallback_base_origin=origin-head'
+
+  update_origin_declaration .aidd/lane-base main || exit 1
+  git -C "$declaration_worktree" symbolic-ref --delete refs/remotes/origin/HEAD || exit 1
+  check_declaration_case 'missing origin HEAD skips declaration' basepoint-ref '' 0 \
+    'base_origin=declared-ignored base=origin/develop reason=missing-origin-head fallback_base_origin=fallback'
 
   printf '%s\n' "--- $pass passed, $fail failed (base declaration) ---"
   [[ "$fail" -eq 0 ]]

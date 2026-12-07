@@ -75,46 +75,46 @@ LANE_RESOLVED_BASE=""
 LANE_BASE_DECLARATION_REASON=""
 LANE_BASE_CONTEXT=""
 
-# resolve_base <worktree> — LANE_BASE、作業木の宣言、origin/HEAD、従来の候補の順。
+# resolve_base <repo> — LANE_BASE、origin/HEAD のコミット内の宣言、origin/HEAD、従来の候補の順。
 resolve_base() {
-  local wt="$1" root declaration candidate ref
+  local wt="$1" declaration="refs/remotes/origin/HEAD:.aidd/lane-base" object_type candidate ref
   if [ -n "${LANE_BASE:-}" ]; then
     LANE_BASE_ORIGIN=explicit
     LANE_RESOLVED_BASE="${LANE_BASE#origin/}"
     return 0
   fi
 
-  LANE_BASE_DECLARATION_REASON=missing
-  if root="$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null)"; then
-    declaration="$root/.aidd/lane-base"
-    if [ -e "$declaration" ] || [ -L "$declaration" ]; then
-      LANE_BASE_DECLARATION_REASON=unreadable
-      if [ -f "$declaration" ] && [ -r "$declaration" ] &&
-        candidate="$(python3 - "$declaration" 2>/dev/null <<'PY'
+  if ! git -C "$wt" show-ref --verify --quiet refs/remotes/origin/HEAD; then
+    LANE_BASE_DECLARATION_REASON=missing-origin-head
+  elif ! object_type="$(git -C "$wt" cat-file -t "$declaration" 2>/dev/null)"; then
+    LANE_BASE_DECLARATION_REASON=missing
+  elif [ "$object_type" != blob ] ||
+    ! candidate="$(git -C "$wt" show "$declaration" 2>/dev/null | python3 -c '
 import sys
 
-with open(sys.argv[1], "rb") as declaration:
-    value = declaration.readline().decode("utf-8", errors="replace").strip()
+value = sys.stdin.buffer.readline().decode("utf-8", errors="replace").strip()
+# git show が書き終わるまで stdin を読み切る。
+while sys.stdin.buffer.read(65536):
+    pass
 if value in ("develop", "main", "master"):
     print(value)
 else:
     print("unsupported-branch" if value else "empty")
-PY
-)"; then
-        case "$candidate" in
-          develop | main | master)
-            if git -C "$wt" rev-parse --verify --quiet "refs/remotes/origin/$candidate" >/dev/null 2>&1; then
-              LANE_BASE_ORIGIN=declared
-              LANE_RESOLVED_BASE="$candidate"
-              LANE_BASE_DECLARATION_REASON=""
-              return 0
-            fi
-            LANE_BASE_DECLARATION_REASON=missing-origin-ref
-            ;;
-          *) LANE_BASE_DECLARATION_REASON="$candidate" ;;
-        esac
-      fi
-    fi
+' 2>/dev/null)"; then
+    LANE_BASE_DECLARATION_REASON=unreadable
+  else
+    case "$candidate" in
+      develop | main | master)
+        if git -C "$wt" show-ref --verify --quiet "refs/remotes/origin/$candidate"; then
+          LANE_BASE_ORIGIN=declared
+          LANE_RESOLVED_BASE="$candidate"
+          LANE_BASE_DECLARATION_REASON=""
+          return 0
+        fi
+        LANE_BASE_DECLARATION_REASON=missing-origin-ref
+        ;;
+      *) LANE_BASE_DECLARATION_REASON="$candidate" ;;
+    esac
   fi
 
   ref="$(git -C "$wt" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
@@ -487,7 +487,7 @@ usage: lane-basepoint-check.sh <basepoint|duplicates|check> <worktree-path> [bas
   overlap         LANE_PATHS 宣言が稼働中の他 worktree と重なるか（警告のみ、常に 0）
 
 env:
-  LANE_BASE                 base ブランチ名を明示（既定: .aidd/lane-base -> origin/HEAD -> develop/main/master）
+  LANE_BASE                 base ブランチ名を明示（既定: origin/HEAD:.aidd/lane-base -> origin/HEAD -> develop/main/master）
   LANE_BEHIND_LIMIT         許容する behind commit 数（既定 0）
   LANE_BASEPOINT_ENFORCE    0 で警告のみへ降格（降格したことを台帳へ記帳する）
   LANE_PATHS                触る予定のパス（改行区切り）。overlap の判定材料
