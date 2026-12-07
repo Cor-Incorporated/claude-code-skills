@@ -96,6 +96,9 @@ tampering pair, `protect-linter-config.sh`, `block-version-downgrade.sh`,
   `codex-task-gate.sh`.
 - `tests/`: 47+ suites covering retired hooks move to `tests/_unused/`;
   10 suites covering the surviving 4 blocking hooks remain and stay green.
+  (Later amendment: the retired `gate-modes/` modules and the 19 retired
+  suites that loaded them were removed from the tree; they remain in the git
+  history before the removal.)
 - `rules/*.md` are rewritten from gate-language ("hook X blocks this") to
   guidance language ("follow this practice"; enforcement now lives in
   GitHub branch protection and human/agent review discipline).
