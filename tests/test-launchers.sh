@@ -121,6 +121,48 @@ for argv in "run -m openrouter/google/gemini-2.5-flash hi" "" "service status" "
 done
 expected="$(printf '%s\n' 'run --standalone -m openrouter/google/gemini-2.5-flash hi' '--standalone' 'service status' 'run --standalone x')"
 if [ "$(cat "$SB/oc2/args.log")" = "$expected" ]; then ok "opencode2 adds --standalone (run after the subcommand, TUI first; service / explicit flag untouched)"; else bad "opencode2 args: $(tr '\n' '|' <"$SB/oc2/args.log")"; fi
+# 2026-12-07: the guardrails launcher must pin its config directories, and the default is the pinned worktree
+OC2="HOME=$SB XDG_CONFIG_HOME=$SB/oc2/cfg OPENCODE_BIN_PATH=$SB/oc2/bin/opencode AIDD_CC_V2_PLUGIN=$SB/oc2/plugin AIDD_LEDGER_PATH="
+printf '// guardrails launcher without pinning\nprocess.exit(5)\n' >"$SB/oc2/old-guard.js"
+o="$(env $OC2 OPENCODE_GUARDRAILS_BIN="$SB/oc2/old-guard.js" bash "$L" run x 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ] && printf '%s' "$o" | grep -q 'does not pin its config directories'; then ok "opencode2 refuses a guardrails launcher that does not pin its config directories"; else bad "opencode2 old guard: rc=$rc [$o]"; fi
+o="$(env $OC2 AIDD_CC_ALLOW_UNCONTROLLED=1 OPENCODE_GUARDRAILS_BIN="$SB/oc2/old-guard.js" bash "$L" run x 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ]; then ok "AIDD_CC_ALLOW_UNCONTROLLED does not override the pin check"; else bad "opencode2 pin check overridden: rc=$rc [$o]"; fi
+printf 'const PINNED = [\n  "XDG_CONFIG_HOME",\n  "OPENCODE_CONFIG_DIR",\n]\nprocess.exit(5)\n' >"$SB/oc2/new-guard.js"
+o="$(env $OC2 OPENCODE_GUARDRAILS_BIN="$SB/oc2/new-guard.js" bash "$L" run x 2>&1)"; rc=$?
+if [ "$rc" -eq 5 ]; then ok "opencode2 runs a guardrails launcher that pins its config directories"; else bad "opencode2 new guard: rc=$rc [$o]"; fi
+printf 'const PINNED = [\n  "XDG_CONFIG_HOME",\n  ]\nconst LATER = [\n  "OPENCODE_CONFIG_DIR",\n]\nprocess.exit(5)\n' >"$SB/oc2/indent-guard.js"
+o="$(env $OC2 OPENCODE_GUARDRAILS_BIN="$SB/oc2/indent-guard.js" bash "$L" run x 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ]; then ok "opencode2 stops the pin list at an indented closing bracket"; else bad "opencode2 indented list: rc=$rc [$o]"; fi
+printf 'const PINNED = [\n  "XDG_CONFIG_HOME",\n]\nconst OTHER = [\n  "OPENCODE_CONFIG_DIR",\n]\nprocess.exit(5)\n' >"$SB/oc2/partial-guard.js"
+o="$(env $OC2 OPENCODE_GUARDRAILS_BIN="$SB/oc2/partial-guard.js" bash "$L" run x 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ]; then ok "opencode2 reads only the pin list (the name in another list does not count)"; else bad "opencode2 partial guard: rc=$rc [$o]"; fi
+# each fork case gets its own HOME under $SB (removed by the EXIT trap), so no case depends on another's leftovers
+H1="$SB/home-missing-pin"; mkdir -p "$H1/Developer/opencode/.git"
+o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 HOME="$H1" bash "$L" run x 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ] && printf '%s' "$o" | grep -q 'guardrails-pin.*although the Cor fork is checked out'; then ok "opencode2 refuses to run bare when the fork is checked out but the pinned worktree is missing"; else bad "opencode2 missing pin: rc=$rc [$o]"; fi
+# the default pinned worktree: detached runs, a branch or a symlink is refused (a real git worktree of a fake fork)
+H2="$SB/home-pin"; F="$H2/Developer/opencode"; PIN="$F/.worktrees/opencode/guardrails-pin"; OC2="$OC2 HOME=$H2"
+mkdir -p "$F/packages/guardrails/bin" && cp "$SB/oc2/new-guard.js" "$F/packages/guardrails/bin/opencode-guardrails"
+G="git -c user.email=t@t -c user.name=t -c commit.gpgsign=false -c core.hooksPath=/dev/null"
+$G -C "$F" init -q && $G -C "$F" add -A && $G -C "$F" commit -qm init
+# a plain directory inside a detached fork: git would answer for the fork, so it must be refused as not a worktree;
+# GIT_DIR from the caller would make git take the plain directory as the work tree, so the check must ignore it
+$G -C "$F" checkout -q --detach && mkdir -p "$PIN/packages/guardrails/bin" && cp "$SB/oc2/new-guard.js" "$PIN/packages/guardrails/bin/opencode-guardrails"
+o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 GIT_DIR="$F/.git" bash "$L" run x 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ] && printf '%s' "$o" | grep -q 'is not a git worktree of its own'; then ok "opencode2 refuses a plain directory in place of the pinned worktree"; else bad "opencode2 plain-dir pin: rc=$rc [$o]"; fi
+mv "$PIN" "$SB/plain-pin-kept"
+$G -C "$F" worktree add -q --detach "$PIN" HEAD
+o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 bash "$L" run x 2>&1)"; rc=$?
+if [ "$rc" -eq 5 ]; then ok "opencode2 runs the pinned worktree on a detached HEAD by default"; else bad "opencode2 detached pin: rc=$rc [$o]"; fi
+$G -C "$PIN" checkout -q -b moved
+o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 AIDD_CC_ALLOW_UNCONTROLLED=1 bash "$L" run x 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ] && printf '%s' "$o" | grep -q 'is on a branch'; then ok "opencode2 refuses the pinned worktree on a branch"; else bad "opencode2 branch pin: rc=$rc [$o]"; fi
+git -C "$F" worktree remove -f "$PIN" && ln -s "$F" "$PIN"
+o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 bash "$L" run x 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ] && printf '%s' "$o" | grep -q 'is a symlink'; then ok "opencode2 refuses a symlink in place of the pinned worktree"; else bad "opencode2 symlink pin: rc=$rc [$o]"; fi
+pin='.worktrees/opencode/guardrails-pin'
+grep -qF "$pin/packages/guardrails/bin/opencode-guardrails" "$L" && grep -qF "oc_pin=\"\$oc_fork/$pin\"" "$ROOT/setup.sh" && grep -qF 'worktree add --detach "$oc_pin" origin/dev' "$ROOT/setup.sh" && ok "opencode2 default and setup.sh name the same pinned worktree, created detached from origin/dev" || bad "opencode2 default and setup.sh disagree on the pinned worktree"
 # setup.sh deploys both launchers when ~/.local/bin exists
 grep -q 'pi/launcher/pi' "$ROOT/setup.sh" && grep -q 'dsh/launcher/dsh' "$ROOT/setup.sh" && grep -q 'opencode/launcher/opencode2' "$ROOT/setup.sh" && grep -q 'Registered aidd-cc-v2' "$ROOT/setup.sh" && grep -q 'dsh/aidd-cc-native.mts" "$HOME/.dsh-aidd/pkg/aidd-cc-native.mts' "$ROOT/setup.sh" && ok "setup.sh copies the launchers, registers aidd-cc-v2 and deploys the dsh plugin" || bad "setup.sh does not copy the launchers"
 echo "--- $pass passed, $fail failed ---"

@@ -194,6 +194,24 @@ if [ -d "$HOME/.local/bin" ]; then
   cp "$REPO_DIR/pi/launcher/pi" "$HOME/.local/bin/pi" && chmod +x "$HOME/.local/bin/pi"
   cp "$REPO_DIR/dsh/launcher/dsh" "$HOME/.local/bin/dsh" && chmod +x "$HOME/.local/bin/dsh"
   cp "$REPO_DIR/opencode/launcher/opencode2" "$HOME/.local/bin/opencode2" && chmod +x "$HOME/.local/bin/opencode2"
+  # The guardrails worktree opencode2 starts by default: created once, detached at the fork's local `origin/dev`, and
+  # never moved here (moving it is a delivery step of its own, reviewed like any other change of the guardrails).
+  oc_fork="$HOME/Developer/opencode"; oc_pin="$oc_fork/.worktrees/opencode/guardrails-pin"
+  if [ -d "$oc_fork/.git" ] && [ ! -e "$oc_pin" ]; then
+    if oc_err="$(git -C "$oc_fork" worktree add --detach "$oc_pin" origin/dev 2>&1)"; then
+      echo "  Created the opencode2 guardrails worktree at $oc_pin ($(git -C "$oc_pin" rev-parse --short HEAD))"
+    else
+      echo "  WARNING opencode2: could not create $oc_pin from origin/dev: $oc_err" >&2
+      echo "  WARNING opencode2 refuses to start until it exists or OPENCODE_GUARDRAILS_BIN names a guardrails launcher" >&2
+    fi
+  fi
+  # Report what opencode2 will decide about the pinned worktree, so a refusal is seen here and not at the first run.
+  if [ -d "$oc_fork/.git" ]; then
+    oc_rc=0
+    oc_check="$(cd "$(mktemp -d)" && OPENCODE_GUARDRAILS_BIN='' OPENCODE_BIN_PATH=/usr/bin/true AIDD_CC_V2_PLUGIN="$(dirname "$OPENCODE_CONFIG")/plugins/aidd-cc-v2" bash "$HOME/.local/bin/opencode2" --version 2>&1 >/dev/null)" || oc_rc=$?
+    if [ "$oc_rc" -eq 0 ]; then echo "  opencode2 accepts the pinned worktree at $oc_pin"
+    else echo "  WARNING opencode2 --version exits $oc_rc: $oc_check" >&2; fi
+  fi
   ln -sfn "$HOME/.local/bin/pi" "$HOME/.local/bin/pi-h17"; ln -sfn "$HOME/.local/bin/dsh" "$HOME/.local/bin/dsh-h17"
   echo "  Copied H17 launchers (~/.local/bin/pi, ~/.local/bin/dsh, ~/.local/bin/opencode2)"
 fi
