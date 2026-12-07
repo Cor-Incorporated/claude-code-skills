@@ -41,9 +41,9 @@ Do **not** echo the input JSON back on stdout at `exit 0`. All hooks in this rep
   agent judgement guided by `rules/*.md`.
   For source-code changes, the PR workflow uses a second reader who meets
   the model, read-only launch, and evidence conditions in [ADR-008](docs/adr/008-second-reader-by-condition.md).
-- **`hooks/_unused/`** contains 56 retired hooks + the former
-  `gate-modes/` dispatcher architecture (7 modules, previously sourced by
-  the now-retired `pr-ci-review-gate.sh`). Do not copy or register these.
+- **`hooks/_unused/`** contains retired hooks whose filenames are used by
+  `setup.sh` to prune old installations. The former `gate-modes/` modules
+  have been removed from the repository. Do not copy or register retired hooks.
 - **State files** live in `<project>/.claude/state/`. With the review
   pipeline retired, `review-status.json` / `pr-review-lock.json` /
   `pending-review-comments.json` are no longer read by any active hook.
@@ -58,7 +58,7 @@ shellcheck -S error hooks/*.sh              # errors only (must pass)
 bash -n hooks/*.sh scripts/*.sh setup.sh    # syntax check each file
 python3 -m json.tool settings.json          # JSON validity
 python3 -m json.tool .claude/settings.local.json
-bash tests/test-*.sh                        # run all test suites (10 remain; 47+ retired to tests/_unused/)
+bash tests/test-*.sh                        # run every top-level suite (retired suites remain in tests/_unused/)
 ```
 
 Delivery quality score: `python3 scripts/delivery_score.py` (or `--json` for CI).
@@ -123,7 +123,7 @@ truthful.
 
 | Path | Contents | Editable |
 |------|----------|----------|
-| `hooks/` | Shell hook scripts + gate-modes/ | Yes |
+| `hooks/` | Shell hook scripts | Yes |
 | `hooks/_unused/` | Retired hooks | No (reference only) |
 | `rules/` | 7 global rule files (coding-style, git-workflow, quality, testing, delegation, hook-deployment, runbook) | Yes |
 | `skills/*/` | Repo-owned skill definitions | Yes |
