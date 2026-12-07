@@ -323,6 +323,48 @@ expect_block "rejected: a mandatory key is missing" 0 1 "missing keys: Findings"
 expect_block "rejected: a mandatory key is empty" 0 1 "empty keys: Reviewed-At" Reviewed-At=
 expect_block "rejected: another version of the shape" 0 1 "Review-Evidence v2 is not v1" Review-Evidence=v2
 
+echo "--- Findings の値と合計 ---"
+while IFS='|' read -r label value; do
+    expect_block "S1: reject Findings with $label" 0 1 "$value" "Findings=$value"
+done <<'FINDINGS'
+free text|lots
+a non-integer count|critical=two high=0 medium=0 low=0
+a missing severity|critical=0 high=0 low=0
+a repeated severity|critical=0 high=0 medium=0 low=0 low=1
+a negative count|critical=-1 high=0 medium=0 low=0
+a leading zero|critical=01 high=0 medium=0 low=0
+a ten-digit count|critical=1000000000 high=0 medium=0 low=0
+FINDINGS
+
+# 3 件目は head が違うので、合計に含めない。
+findings_text="$(block 'Findings=critical=3 high=0 medium=5 low=999999999')
+$(block 'Findings=critical=0 high=2 medium=0 low=4')
+$(block "Reviewed-Head=$OTHER" 'Findings=critical=9 high=9 medium=9 low=9')"
+if focused "S1: human output shows per-block findings and the counted total"; then
+    TEXT="$findings_text"
+    run_tool --head "$HEAD"
+    if [ "$RC" -eq 0 ] && both_out | python3 -I -c '
+import re
+import sys
+
+lines = sys.stdin.read().splitlines()
+counted = [line for line in lines if line.lstrip().startswith("counted:")]
+other = [line for line in lines if not line.lstrip().startswith(("counted:", "rejected:"))]
+
+def has_counts(line, counts):
+    return all(re.search(r"\b%s\s*[:=]\s*%d\b" % (key, value), line)
+               for key, value in zip(("critical", "high", "medium", "low"), counts))
+
+assert any(has_counts(line, (3, 0, 5, 999999999)) for line in counted)
+assert any(has_counts(line, (0, 2, 0, 4)) for line in counted)
+assert any(has_counts(line, (3, 2, 5, 1000000003)) for line in other)
+' 2>/dev/null; then
+        ok "S1: human output shows per-block findings and the counted total"
+    else
+        bad "S1: human output shows per-block findings and the counted total" "rc=$RC; output: $(flat "$OUT")"
+    fi
+fi
+
 echo "--- 塊の区切り ---"
 expect_text "no text at all: counted=0 rejected=0, exit 3" "" 0 0
 expect_text "key lines without a Review-Evidence line are not a block" "$(block | tail -n +2)" 0 0
@@ -330,7 +372,7 @@ TEXT="$(block)
 $(block Reviewed-Head=$OTHER)"
 expect_run "one counted and one rejected block in one text" 1 1 "!= PR head"
 TEXT="$(block)
-$(block Author-Model=human)"
+$(block Author-Model=human Reviewed-At=2026-12-06T00:01:00Z)"
 expect_run "two blocks back to back, no blank line between" 2 0
 TEXT="second read done.
 \`\`\`
@@ -369,6 +411,28 @@ expect_run "a pasted template with placeholders is not evidence" 0 1 "is not 40 
 LONG=$(printf 'x%.0s' {1..80})
 expect_text "a long value is cut in the reason" "$(block Reviewer-Tool="$LONG")" 0 1 "${LONG:0:60}..."
 
+# LF は出力の区切り。観測値の C0・DEL・C1 は実バイトで出てはいけない。
+control_chars=$'\001\033\177\302\233'
+no_raw_controls() {
+    python3 -I -c '
+import sys
+
+text = sys.stdin.buffer.read().decode("utf-8")
+sys.exit(any(c != "\n" and (ord(c) < 32 or 127 <= ord(c) <= 159) for c in text))
+'
+}
+if focused "S5(ii): helper escapes or removes C0, ESC, DEL and C1 in observed values"; then
+    TEXT="$(block "Reviewer-Tool=before${control_chars}after")"
+    run_tool --head "$HEAD"
+    if [ "$RC" -eq 3 ] && both_out | grep -qF 'rejected: Reviewer-Tool before' \
+        && both_out | grep -qF 'after' && both_out | no_raw_controls; then
+        ok "S5(ii): helper escapes or removes C0, ESC, DEL and C1 in observed values"
+    else
+        bad "S5(ii): helper escapes or removes C0, ESC, DEL and C1 in observed values" \
+            "rc=$RC; expected a rejection naming before/after without raw controls"
+    fi
+fi
+
 echo "--- exit code と引数 ---"
 TEXT="$(block)"
 expect_rc "--head that is not 40 hex: exit 2, names the value" 2 \
@@ -386,30 +450,39 @@ expect_line "the helper's count line has no incomplete marker" 0 \
 expect_absent "the helper prints no incomplete marker anywhere" 0 "incomplete" --head "$HEAD"
 
 echo "--- --evidence ---"
+# 1 投稿 = JSON 配列の 1 要素。SHA-256 は本文に含まれない行や末尾の改行も含む全バイトから取る。
+bodies_json() { python3 -I -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@"; }
+file_sha256() {
+    python3 -I -c 'import hashlib, sys; from pathlib import Path; print(hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest())' "$1"
+}
 printf '%s\n' "$(block)" >"$SB/one.txt"
-printf '%s\n' "$(block Author-Model=human)" >"$SB/two.txt"
+printf '%s\n' "$(block Author-Model=human Reviewed-At=2026-12-06T00:01:00Z)" >"$SB/two.txt"
+bodies_json "Review-Evidence-Id: $(file_sha256 "$SB/one.txt")" \
+    "Review-Evidence-Id: $(file_sha256 "$SB/two.txt")" >"$SB/file-ids.json"
 TEXT=""
 expect_result "--evidence FILE is read when stdin is empty, and named in the line" 1 0 "[$SB/one.txt:1]" \
-    --head "$HEAD" --evidence "$SB/one.txt"
+    --head "$HEAD" --bodies-json "$SB/file-ids.json" --evidence "$SB/one.txt"
 TEXT="$(block)"
 expect_result "stdin and --evidence FILE are read together" 2 0 "[$SB/two.txt:1]" \
-    --head "$HEAD" --evidence "$SB/two.txt"
+    --head "$HEAD" --bodies-json "$SB/file-ids.json" --evidence "$SB/two.txt"
 TEXT=""
 expect_result "--evidence twice" 2 0 "" \
-    --head "$HEAD" --evidence "$SB/one.txt" --evidence "$SB/two.txt"
+    --head "$HEAD" --bodies-json "$SB/file-ids.json" --evidence "$SB/one.txt" --evidence "$SB/two.txt"
 expect_rc "--evidence FILE that cannot be read: exit 2, names the path" 2 \
     "cannot read --evidence $SB/missing.txt" --head "$HEAD" --evidence "$SB/missing.txt"
 if focused "a closed stdin is empty; the file still counts"; then
-    OUT=$(python3 -I "$TOOL" --head "$HEAD" --evidence "$SB/one.txt" 0<&- 2>&1); RC=$?
+    OUT=$(python3 -I "$TOOL" --head "$HEAD" --bodies-json "$SB/file-ids.json" --evidence "$SB/one.txt" 0<&- 2>&1); RC=$?
     ERR=""
     assert_rc "a closed stdin is empty; the file still counts" 0 "review-evidence counted=1 rejected=0"
 fi
 printf '%s\n' "$(block | head -4)" >"$SB/first.txt"
 printf '%s\n' "$(block | tail -n +5)" >"$SB/second.txt"
+bodies_json "Review-Evidence-Id: $(file_sha256 "$SB/first.txt")" \
+    "Review-Evidence-Id: $(file_sha256 "$SB/second.txt")" >"$SB/half-ids.json"
 TEXT=""
 expect_result "two --evidence files, each with half of the block: counted=0 (a file is one comment)" 0 1 \
     "missing keys: Reviewed-Head, Reviewed-At, Read-Only, Findings" \
-    --head "$HEAD" --evidence "$SB/first.txt" --evidence "$SB/second.txt"
+    --head "$HEAD" --bodies-json "$SB/half-ids.json" --evidence "$SB/first.txt" --evidence "$SB/second.txt"
 # --evidence の file は普通の file で、1 MiB まで。
 expect_rc "--evidence /dev/null: exit 2, it is not a regular file" 2 \
     "--evidence /dev/null is not a regular file" --head "$HEAD" --evidence /dev/null
@@ -432,7 +505,9 @@ block_bytes=$(printf '%s' "$(block)" | wc -c | tr -d ' ')
   printf 'Note: %s\n' "$(head -c $((1048576 - block_bytes - 8)) /dev/zero | tr '\0' x)"; } >"$SB/limit.txt"
 if [ "$(wc -c <"$SB/limit.txt" | tr -d ' ')" -eq 1048576 ]; then
     TEXT=""
-    expect_result "a --evidence file of exactly 1 MiB is read" 1 0 "" --head "$HEAD" --evidence "$SB/limit.txt"
+    bodies_json "Review-Evidence-Id: $(file_sha256 "$SB/limit.txt")" >"$SB/limit-id.json"
+    expect_result "a --evidence file of exactly 1 MiB is read" 1 0 "" \
+        --head "$HEAD" --bodies-json "$SB/limit-id.json" --evidence "$SB/limit.txt"
 else
     bad "a --evidence file of exactly 1 MiB is read" \
         "the test file is $(wc -c <"$SB/limit.txt" | tr -d ' ') bytes, not 1048576"
@@ -444,9 +519,6 @@ expect_rc "a --evidence file over 1 MiB is not read: exit 2, names the path and 
     --head "$HEAD" --evidence "$SB/limit.txt"
 
 if [ "$HAVE_JQ" -eq 1 ]; then
-    # bodies_json [comment...] — JSON の配列（投稿 1 件 = 要素 1 つ）を stdout に書く。
-    bodies_json() { jq -n -c --args '$ARGS.positional' "$@"; }
-
     echo "--- --bodies-json（投稿ごとに渡す）---"
     bodies_json "$(block | head -4)" "$(block | tail -n +5)" >"$SB/split.json"
     TEXT=""
@@ -457,11 +529,11 @@ if [ "$HAVE_JQ" -eq 1 ]; then
         run_tool --head "$HEAD" --bodies-json "$SB/split.json"
         assert_rc "the half block is named by its comment: path[index]:line" 3 "[$SB/split.json[0]:1]"
     fi
-    bodies_json "no block here" "$(block)" "$(block Author-Model=human)" >"$SB/three.json"
+    bodies_json "no block here" "$(block)" "$(block Author-Model=human Reviewed-At=2026-12-06T00:01:00Z)" >"$SB/three.json"
     TEXT=""
     expect_result "a whole block in a comment counts, once per comment" 2 0 "[$SB/three.json[2]:1]" \
         --head "$HEAD" --bodies-json "$SB/three.json"
-    TEXT="$(block)"
+    TEXT="$(block Reviewed-At=2026-12-06T00:02:00Z)"
     expect_result "stdin is one more comment next to the array" 3 0 "" \
         --head "$HEAD" --bodies-json "$SB/three.json"
     bodies_json >"$SB/empty.json"
@@ -550,6 +622,64 @@ PY
         '.error == "cannot read --evidence '"$SB"'/missing.txt: No such file or directory"
          and .counted == null and .rejected == null and .blocks == [] and (has("incomplete") | not)' \
         --head "$HEAD" --json --evidence "$SB/missing.txt"
+
+    TEXT="$findings_text"
+    expect_json "S1: JSON includes numeric findings per counted block and a counted-only total" 0 \
+        '.counted == 2 and .rejected == 1
+         and ([.blocks[] | select(.decision == "counted") | .findings] | sort_by(.critical))
+             == [{"critical":0,"high":2,"medium":0,"low":4},{"critical":3,"high":0,"medium":5,"low":999999999}]
+         and .findings_total == {"critical":3,"high":2,"medium":5,"low":1000000003}' --head "$HEAD" --json
+
+    echo "--- PR の投稿に在るファイルの ID ---"
+    printf '%s\n\nNote: trailing bytes\n' "$(block)" >"$SB/linked.txt"
+    linked_sha=$(file_sha256 "$SB/linked.txt")
+    bodies_json "unrelated post" "See the attached review.
+Review-Evidence-Id: $linked_sha" >"$SB/linked.json"
+    TEXT=""
+    expect_result "S4: the matching full-file SHA-256 in a PR post counts" 1 0 "[$SB/linked.txt:1]" \
+        --head "$HEAD" --bodies-json "$SB/linked.json" --evidence "$SB/linked.txt"
+    expect_json "S4: a standalone file is rejected because there are no PR posts" 3 \
+        '.counted == 0 and .rejected == 1
+         and (.blocks[0].reason | test("PR|--bodies-json"; "i")
+              and test("no |missing|absent|not |without|requires?|needs?|無"; "i"))' \
+        --head "$HEAD" --evidence "$SB/linked.txt" --json
+
+    unlinked_reason='.counted == 0 and .rejected == 1 and .blocks[0].decision == "rejected"
+        and (.blocks[0].reason | contains("'"$linked_sha"'") and test("PR"; "i") and test("id"; "i")
+             and test("no |missing|absent|not |without|lacks|無"; "i"))'
+    bodies_json "unrelated post" >"$SB/unrelated.json"
+    TEXT="Review-Evidence-Id: $linked_sha"
+    expect_json "S4: an ID on stdin cannot replace an ID in the PR posts" 3 "$unlinked_reason" \
+        --head "$HEAD" --bodies-json "$SB/unrelated.json" --evidence "$SB/linked.txt" --json
+    TEXT=""
+    bodies_json "quoted inline: Review-Evidence-Id: $linked_sha" \
+        "Review-Evidence-Id: $(printf '%s' "$linked_sha" | tr 'a-f' 'A-F')" >"$SB/wrong-id-format.json"
+    expect_json "S4: inline or uppercase IDs do not link a file" 3 "$unlinked_reason" \
+        --head "$HEAD" --bodies-json "$SB/wrong-id-format.json" --evidence "$SB/linked.txt" --json
+    expect_json "S4: the SHA-256 of only the block does not link the full file" 3 "$unlinked_reason" \
+        --head "$HEAD" --bodies-json "$SB/file-ids.json" --evidence "$SB/linked.txt" --json
+
+    echo "--- 同じ読みを一度だけ数える ---"
+    bodies_json "$(block Author-Model=human)" "$(block)" >"$SB/repeated.json"
+    expect_json "S5(i): repeated PR posts count once even when Author-Model differs" 0 '.counted == 1' \
+        --head "$HEAD" --bodies-json "$SB/repeated.json" --json
+    bodies_json "$(block)" "Review-Evidence-Id: $linked_sha" >"$SB/repeated-linked.json"
+    expect_json "S5(i): the same reading in a PR post and a linked file counts once" 0 '.counted == 1' \
+        --head "$HEAD" --bodies-json "$SB/repeated-linked.json" --evidence "$SB/linked.txt" --json
+
+    # JSON 配列の source も人向け出力に使う観測値。
+    jq -n --arg source "before${control_chars}after" --arg body "$(block)" \
+        '[{source: $source, body: $body}]' >"$SB/control-source.json"
+    if focused "S5(ii): helper escapes or removes controls in a source label"; then
+        run_tool --head "$HEAD" --bodies-json "$SB/control-source.json"
+        if [ "$RC" -eq 0 ] && both_out | grep -qF '[before' \
+            && both_out | grep -qF 'after:1]' && both_out | no_raw_controls; then
+            ok "S5(ii): helper escapes or removes controls in a source label"
+        else
+            bad "S5(ii): helper escapes or removes controls in a source label" \
+                "rc=$RC; expected a counted block naming before/after without raw controls"
+        fi
+    fi
     # 検査自身の確かめ: 文書が 2 つ並んだ stdout は通さない。
     if focused "the --json check refuses a second document, which jq -e alone lets through"; then
         OUT='{"review_evidence": {"counted": 0}} {"review_evidence": {"counted": 1}}'
@@ -609,6 +739,7 @@ else
     #   FAKE_SPLIT_BLOCK=1 — the block's first four lines end a comment in FAKE_BLOCK_WHERE
     #     and the rest starts the first comment of the next list (reviews, inline, issue)
     #   FAKE_WITH_BAD_BLOCK=1  FAKE_BOT_MUST_FIX=1
+#   FAKE_EVIDENCE_IDS — ID の行を含む追加の PR 投稿
     #   FAKE_BOT_BODY=block|mustfix-block — the claude[bot] review body holds the block
     #   FAKE_BOT_ISSUE_BODY=block|summary — an old claude[bot] issue comment with a block or a neutral summary
     #   FAKE_FAIL="reviews inline issue" — the paginated lists that fail; FAKE_FAIL_RC (3 when unset)
@@ -658,6 +789,7 @@ pages=$(jq -n -c \
     --arg kind "$kind" --arg next "$next" --arg where "${FAKE_BLOCK_WHERE:-none}" \
     --arg page "${FAKE_BLOCK_PAGE:-1}" --arg split "${FAKE_SPLIT_BLOCK:-0}" \
     --arg bad "${FAKE_WITH_BAD_BLOCK:-0}" --arg mustfix "${FAKE_BOT_MUST_FIX:-0}" \
+    --arg ids "${FAKE_EVIDENCE_IDS:-}" \
     --arg botbody "${FAKE_BOT_BODY:-}" --arg botissue "${FAKE_BOT_ISSUE_BODY:-}" \
     --arg sha "$FAKE_HEAD_SHA" --arg before "$FAKE_BEFORE" \
     --slurpfile block "$FAKE_BLOCK_FILE" --slurpfile other "$FAKE_BAD_BLOCK_FILE" '
@@ -681,6 +813,7 @@ pages=$(jq -n -c \
         + (if $split == "1" and $n == 1 and $kind == $next
             then [someone(blines[4:] | join("\n"))] else [] end)
         + (if $bad == "1" and $kind == "issue" and $n == 1 then [someone($other[0])] else [] end)
+        + (if $ids != "" and $kind == "issue" and $n == 1 then [someone($ids)] else [] end)
         + (if $mustfix == "1" and $kind == "issue" and $n == 1 then [bot("MUST FIX: the thing")] else [] end);
     [page(1), page(2)]') || exit 1
 page=0
@@ -712,7 +845,7 @@ Author-Model: claude-sonnet-4-5
 Reviewed-Head: ${FAKE_HEAD_SHA}
 Reviewed-At: 2026-12-06T10:00:00Z
 Read-Only: opencode-agent=review
-Findings: critical=0 high=0 medium=1 low=0"
+Findings: critical=0 high=0 medium=0 low=0"
     # block_file <name> <text> — $SB/<name>.json holds the text as one JSON string. The fake gh
     # reads it with --slurpfile, so a block of any size reaches it without a command line.
     block_file() { printf '%s' "$2" | jq -Rs '.' >"$SB/$1.json"; }
@@ -724,12 +857,13 @@ Findings: critical=0 high=0 medium=1 low=0"
     FAKE_SPLIT_BLOCK=0
     FAKE_WITH_BAD_BLOCK=0
     FAKE_BOT_MUST_FIX=0
+    FAKE_EVIDENCE_IDS=""
     FAKE_BOT_BODY=""
     FAKE_BOT_ISSUE_BODY=""
     FAKE_FAIL=""
     export FAKE_HEAD_SHA FAKE_PUSH_TIME FAKE_BEFORE
     export FAKE_BLOCK_WHERE FAKE_BLOCK_PAGE FAKE_SPLIT_BLOCK FAKE_WITH_BAD_BLOCK FAKE_BOT_MUST_FIX
-    export FAKE_BOT_BODY FAKE_BOT_ISSUE_BODY FAKE_FAIL
+    export FAKE_BOT_BODY FAKE_BOT_ISSUE_BODY FAKE_FAIL FAKE_EVIDENCE_IDS
     CHECK_PATH="" # set to a PATH to run under (the no-python3 check); empty means the test's own PATH
 
     # run_check [args...] — $UNDER_TEST を偽物の gh に差し替えて走らせる。
@@ -761,6 +895,15 @@ Findings: critical=0 high=0 medium=1 low=0"
             ok "$1"
         else
             bad "$1" "rc=$RC (want $2); stdout should have the line: $3; stdout: $(flat "$OUT")"
+        fi
+    }
+    # want_last <name> <rc> <substring of the final stdout line>
+    want_last() {
+        local line="${OUT##*$'\n'}"
+        if [ "$RC" -eq "$2" ] && [[ "$line" == *"$3"* ]]; then
+            ok "$1"
+        else
+            bad "$1" "rc=$RC (want $2); final line should contain: $3; final line: $line"
         fi
     }
     # want_err <name> <rc> <substring of stderr>
@@ -823,6 +966,15 @@ Findings: critical=0 high=0 medium=1 low=0"
     want "no block anywhere: counted=0 and the usual exit 0" 0 "review-evidence counted=0 rejected=0"
     want_line "no block: the count line has no incomplete either" 0 "  review-evidence counted=0 rejected=0"
     want "no block: the verdict line is unchanged" 0 "✅ No blocking issues found."
+    want_last "S3: the final line says no second-reader evidence was counted" 0 "No second-reader evidence counted"
+    run_check 123 --require-evidence
+    want_last "S3: --require-evidence exits 3 when no evidence was counted" 3 "No second-reader evidence counted"
+    FAKE_BOT_MUST_FIX=1
+    run_check 123 --require-evidence
+    want "S3: a legacy MUST FIX takes precedence over --require-evidence" 1 "❌ MUST FIX items remain."
+    run_check 123 --latest-only --require-evidence
+    want "S3: a stale review takes precedence over --require-evidence" 2 "Review still pending"
+    FAKE_BOT_MUST_FIX=0
     FAKE_BLOCK_WHERE=reviews
     FAKE_WITH_BAD_BLOCK=1
     run_check 123
@@ -847,10 +999,19 @@ Findings: critical=0 high=0 medium=1 low=0"
 
     echo "--- --evidence をそのまま渡す ---"
     printf '%s\n' "$FAKE_BLOCK" >"$SB/evidence.txt"
+    printf '%s\n' "${FAKE_BLOCK/2026-12-06T10:00:00Z/2026-12-06T10:01:00Z}" >"$SB/evidence-two.txt"
+    evidence_sha=$(file_sha256 "$SB/evidence.txt")
+    FAKE_EVIDENCE_IDS="Review-Evidence-Id: $evidence_sha
+Review-Evidence-Id: $(file_sha256 "$SB/evidence-two.txt")"
     run_check 123 --evidence "$SB/evidence.txt"
     want "--evidence FILE: counted=1, the file is named" 0 "[$SB/evidence.txt:1]"
-    run_check 123 --evidence "$SB/evidence.txt" --evidence "$SB/evidence.txt"
+    run_check 123 --evidence "$SB/evidence.txt" --evidence "$SB/evidence-two.txt"
     want "--evidence twice: counted=2" 0 "review-evidence counted=2 rejected=0"
+    run_check 123 --json --evidence "$SB/evidence.txt" --evidence "$SB/evidence.txt"
+    want_json "S5(i): passing the same linked file twice counts once" 0 '.review_evidence.counted == 1'
+    FAKE_EVIDENCE_IDS=""
+    run_check 123 --evidence "$SB/evidence.txt"
+    want "S4: the script rejects a file without an ID in the PR posts" 0 "review-evidence counted=0 rejected=1"
     run_check 123 --evidence "$SB/missing.txt"
     want_err "an unreadable --evidence FILE is one line on stderr; the exit code is unchanged" 0 \
         "review-evidence: cannot read --evidence $SB/missing.txt"
@@ -904,6 +1065,9 @@ Findings: critical=0 high=0 medium=1 low=0"
         "counted: vendors differ: reviewer zai-coding-plan/glm-4.6, zhipu, author claude-sonnet-4-5, anthropic"
     want_err "a failed endpoint: one line on stderr names it and the exit status" 0 \
         "review-evidence: fetch failed: issues/123/comments (exit 3)"
+    want_last "S3: the final line says evidence is incomplete even with a counted block" 0 "Second-reader evidence incomplete"
+    run_check 123 --require-evidence
+    want_last "S3: --require-evidence exits 3 when fetching evidence is incomplete" 3 "Second-reader evidence incomplete"
     run_check 123 --json
     want_json "--json: a failed endpoint is incomplete and named in review_evidence.error" 0 \
         '.review_evidence.counted == 1 and .review_evidence.rejected == 0 and .review_evidence.incomplete == true
@@ -926,6 +1090,8 @@ Findings: critical=0 high=0 medium=1 low=0"
     FAKE_FAIL=""
     run_check 123
     want_line "no failure: the count line has no incomplete" 0 "  review-evidence counted=1 rejected=0"
+    run_check 123 --require-evidence
+    want "S3: --require-evidence accepts complete evidence" 0 "review-evidence counted=1 rejected=0"
 
     echo "--- PR の head は 40 桁の小文字 16 進と完全一致 ---"
     OTHER7="${FAKE_HEAD_SHA:0:7}$(printf '3%.0s' {1..33})"
@@ -972,6 +1138,40 @@ Findings: critical=0 high=0 medium=1 low=0"
     want "a block inside a claude[bot] issue comment is still counted by Source 4" 0 \
         "review-evidence counted=1 rejected=0"
     FAKE_BOT_ISSUE_BODY=""
+
+    echo "--- Findings を MUST FIX に加える ---"
+    FAKE_BLOCK_WHERE=reviews
+    for severity in critical high medium low; do
+        block_file findings "${FAKE_BLOCK/"$severity=0"/"$severity=2"}"
+        FAKE_BLOCK_FILE="$SB/findings.json"
+        run_check 123 --json
+        if [ "$severity" = low ]; then
+            want_json "S1: low-only findings leave MUST FIX at 0 and exit 0" 0 \
+                '.must_fix == 0 and .review_evidence.counted == 1'
+        else
+            want_json "S1: counted $severity findings add 2 to MUST FIX and exit 1" 1 \
+                '.must_fix == 2 and .review_evidence.counted == 1'
+        fi
+    done
+    block_file findings "${FAKE_BLOCK/'critical=0 high=0 medium=0 low=0'/'critical=2 high=3 medium=4 low=5'}"
+    FAKE_BOT_MUST_FIX=1
+    run_check 123
+    want "S1: the human output names the review-evidence findings contribution" 1 "review-evidence findings"
+    want_line "S1: the three severities add 9 to the existing MUST FIX count of 1" 1 "  MUST FIX:   10"
+    run_check 123 --latest-only
+    want "S1: a stale review takes precedence over blocking findings" 2 "Review still pending"
+    FAKE_BOT_MUST_FIX=0
+    block_file controlled "${FAKE_BLOCK/glm-4.6/before${control_chars}after}"
+    FAKE_BLOCK_FILE="$SB/controlled.json"
+    run_check 123
+    if [ "$RC" -eq 0 ] && grep -qF 'has an unknown vendor' <<<"$OUT" \
+        && grep -qF 'before' <<<"$OUT" && grep -qF 'after' <<<"$OUT" && both_out | no_raw_controls; then
+        ok "S5(ii): the script's human output contains no raw controls from the reviewer model"
+    else
+        bad "S5(ii): the script's human output contains no raw controls from the reviewer model" \
+            "rc=$RC; expected a rejection naming before/after without raw controls"
+    fi
+    FAKE_BLOCK_FILE="$SB/block.json"
 
     echo "--- exit code の意味は変わらない ---"
     FAKE_BOT_MUST_FIX=1
@@ -1075,10 +1275,12 @@ EOF
     want_err "no PR number: usage on stderr, exit 1, names --evidence" 1 "[--evidence <file>]..."
     run_check 123 --evidence
     want_err "--evidence without a path: usage on stderr, exit 1" 1 "--evidence needs a file path"
+    want_err "S5(iii): --evidence without a path is an input error (exit 2)" 2 "--evidence needs a file path"
     run_check 123 --evidence --json
     want_err "--evidence followed by a flag: usage on stderr, exit 1" 1 "[--evidence <file>]..."
     want_err "--evidence followed by a flag: nothing ran" 1 "--evidence needs a file path"
     want_err_not "--evidence followed by a flag: the PR was not read" 1 "=== PR #123"
+    want_err "S5(iii): --evidence followed by a flag is an input error (exit 2)" 2 "--evidence needs a file path"
     if [ -x /bin/bash ]; then
         FAKE_BLOCK_WHERE=reviews
         SH=/bin/bash
@@ -1293,6 +1495,64 @@ PY
         ok "severity filter keys match the helper's mandatory and optional keys"
     else
         bad "severity filter keys match the helper's mandatory and optional keys" "$output"
+    fi
+
+    # ADR の表の行を接頭辞ごとに展開し、helper の VENDORS と比べる。
+    check_vendor_table() {
+        python3 -I - "$1" "$2" <<'PY'
+import ast
+import re
+import sys
+from pathlib import Path
+
+lines = Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+start = lines.index("| Model name starts with | Vendor |")
+adr = {}
+fallback = None
+for line in lines[start + 2:]:
+    if not line.startswith("|"):
+        break
+    prefixes, vendor = (cell.strip() for cell in line.strip("|").split("|"))
+    vendor = vendor.strip("`")
+    if prefixes == "Anything else":
+        fallback = vendor
+        continue
+    for cell in prefixes.split(","):
+        prefix = re.fullmatch(r"`([^`]+)`", cell.strip())
+        if not prefix or prefix[1] in adr:
+            sys.exit(f"invalid or repeated ADR prefix: {cell!r}")
+        adr[prefix[1]] = vendor
+
+helper = ast.parse(Path(sys.argv[2]).read_text(encoding="utf-8"))
+pairs = next(ast.literal_eval(node.value) for node in helper.body if isinstance(node, ast.Assign)
+             and any(isinstance(target, ast.Name) and target.id == "VENDORS" for target in node.targets))
+vendors = dict(pairs)
+if not adr or len(vendors) != len(pairs) or fallback != "unknown":
+    sys.exit(f"invalid vendor tables: ADR={adr!r} ({fallback!r} fallback), helper={pairs!r}")
+
+diff = [f"{prefix}: ADR={adr.get(prefix)!r}, helper={vendors.get(prefix)!r}"
+        for prefix in sorted(adr.keys() | vendors.keys()) if adr.get(prefix) != vendors.get(prefix)]
+if diff:
+    sys.exit("\n".join(diff))
+PY
+    }
+
+    adr="$ROOT/docs/adr/008-second-reader-by-condition.md"
+    if output=$(check_vendor_table "$adr" "$TOOL" 2>&1); then
+        ok "S2: the ADR-008 vendor table matches the helper's VENDORS"
+    else
+        bad "S2: the ADR-008 vendor table matches the helper's VENDORS" "$output"
+    fi
+    changed_adr="$SB/adr-vendor.md"
+    if ! mutate "$adr" "$changed_adr" '| `glm` | `zhipu` |' '| `glm` | `changed-vendor` |'; then
+        bad "S2: changing only the ADR vendor is detected with both values" "the mutation did not apply"
+    elif output=$(check_vendor_table "$changed_adr" "$TOOL" 2>&1); then
+        bad "S2: changing only the ADR vendor is detected with both values" "the mutated table passed"
+    elif [ "$output" = "glm: ADR='changed-vendor', helper='zhipu'" ]; then
+        ok "S2: changing only the ADR vendor is detected with both values"
+        printf '%s\n' "$output"
+    else
+        bad "S2: changing only the ADR vendor is detected with both values" "$output"
     fi
 
     argv_script="$SB/check-pr-reviews.argv.sh"
