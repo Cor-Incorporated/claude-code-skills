@@ -126,18 +126,37 @@ OC2="HOME=$SB XDG_CONFIG_HOME=$SB/oc2/cfg OPENCODE_BIN_PATH=$SB/oc2/bin/opencode
 printf '// guardrails launcher without pinning\nprocess.exit(5)\n' >"$SB/oc2/old-guard.js"
 o="$(env $OC2 OPENCODE_GUARDRAILS_BIN="$SB/oc2/old-guard.js" bash "$L" run x 2>&1)"; rc=$?
 if [ "$rc" -eq 1 ] && printf '%s' "$o" | grep -q 'does not pin its config directories'; then ok "opencode2 refuses a guardrails launcher that does not pin its config directories"; else bad "opencode2 old guard: rc=$rc [$o]"; fi
+o="$(env $OC2 AIDD_CC_ALLOW_UNCONTROLLED=1 OPENCODE_GUARDRAILS_BIN="$SB/oc2/old-guard.js" bash "$L" run x 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ]; then ok "AIDD_CC_ALLOW_UNCONTROLLED does not override the pin check"; else bad "opencode2 pin check overridden: rc=$rc [$o]"; fi
 printf 'const PINNED = [\n  "XDG_CONFIG_HOME",\n  "OPENCODE_CONFIG_DIR",\n]\nprocess.exit(5)\n' >"$SB/oc2/new-guard.js"
 o="$(env $OC2 OPENCODE_GUARDRAILS_BIN="$SB/oc2/new-guard.js" bash "$L" run x 2>&1)"; rc=$?
 if [ "$rc" -eq 5 ]; then ok "opencode2 runs a guardrails launcher that pins its config directories"; else bad "opencode2 new guard: rc=$rc [$o]"; fi
-printf 'const PINNED = [\n  "XDG_CONFIG_HOME",\n]\n// "OPENCODE_CONFIG_DIR", outside the list\nprocess.exit(5)\n' >"$SB/oc2/partial-guard.js"
+printf 'const PINNED = [\n  "XDG_CONFIG_HOME",\n  ]\nconst LATER = [\n  "OPENCODE_CONFIG_DIR",\n]\nprocess.exit(5)\n' >"$SB/oc2/indent-guard.js"
+o="$(env $OC2 OPENCODE_GUARDRAILS_BIN="$SB/oc2/indent-guard.js" bash "$L" run x 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ]; then ok "opencode2 stops the pin list at an indented closing bracket"; else bad "opencode2 indented list: rc=$rc [$o]"; fi
+printf 'const PINNED = [\n  "XDG_CONFIG_HOME",\n]\nconst OTHER = [\n  "OPENCODE_CONFIG_DIR",\n]\nprocess.exit(5)\n' >"$SB/oc2/partial-guard.js"
 o="$(env $OC2 OPENCODE_GUARDRAILS_BIN="$SB/oc2/partial-guard.js" bash "$L" run x 2>&1)"; rc=$?
-if [ "$rc" -eq 1 ]; then ok "opencode2 refuses a pin list without OPENCODE_CONFIG_DIR"; else bad "opencode2 partial guard: rc=$rc [$o]"; fi
+if [ "$rc" -eq 1 ]; then ok "opencode2 reads only the pin list (the name in another list does not count)"; else bad "opencode2 partial guard: rc=$rc [$o]"; fi
 mkdir -p "$SB/Developer/opencode/.git"
-o="$(env $OC2 bash "$L" run x 2>&1)"; rc=$?
+o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 bash "$L" run x 2>&1)"; rc=$?
 if [ "$rc" -eq 1 ] && printf '%s' "$o" | grep -q 'guardrails-pin.*although the Cor fork is checked out'; then ok "opencode2 refuses to run bare when the fork is checked out but the pinned worktree is missing"; else bad "opencode2 missing pin: rc=$rc [$o]"; fi
 rm -rf "$SB/Developer"
+# the default pinned worktree: detached runs, a branch or a symlink is refused (a real git worktree of a fake fork)
+F="$SB/Developer/opencode"; PIN="$F/.worktrees/opencode/guardrails-pin"
+mkdir -p "$F/packages/guardrails/bin" && cp "$SB/oc2/new-guard.js" "$F/packages/guardrails/bin/opencode-guardrails"
+git -C "$F" init -q && git -C "$F" -c user.email=t@t -c user.name=t add -A && git -C "$F" -c user.email=t@t -c user.name=t commit -qm init
+git -C "$F" worktree add -q --detach "$PIN" HEAD
+o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 bash "$L" run x 2>&1)"; rc=$?
+if [ "$rc" -eq 5 ]; then ok "opencode2 runs the pinned worktree on a detached HEAD by default"; else bad "opencode2 detached pin: rc=$rc [$o]"; fi
+git -C "$PIN" checkout -q -b moved
+o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 bash "$L" run x 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ] && printf '%s' "$o" | grep -q 'is on a branch'; then ok "opencode2 refuses the pinned worktree on a branch"; else bad "opencode2 branch pin: rc=$rc [$o]"; fi
+git -C "$F" worktree remove -f "$PIN" && ln -s "$F" "$PIN"
+o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 bash "$L" run x 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ] && printf '%s' "$o" | grep -q 'is a symlink'; then ok "opencode2 refuses a symlink in place of the pinned worktree"; else bad "opencode2 symlink pin: rc=$rc [$o]"; fi
+rm -rf "$SB/Developer"
 pin='.worktrees/opencode/guardrails-pin'
-grep -qF "$pin/packages/guardrails/bin/opencode-guardrails" "$L" && grep -qF "oc_pin=\"\$oc_fork/$pin\"" "$ROOT/setup.sh" && ok "opencode2 default and setup.sh name the same pinned worktree" || bad "opencode2 default and setup.sh disagree on the pinned worktree"
+grep -qF "$pin/packages/guardrails/bin/opencode-guardrails" "$L" && grep -qF "oc_pin=\"\$oc_fork/$pin\"" "$ROOT/setup.sh" && grep -qF 'worktree add --detach "$oc_pin" origin/dev' "$ROOT/setup.sh" && ok "opencode2 default and setup.sh name the same pinned worktree, created detached from origin/dev" || bad "opencode2 default and setup.sh disagree on the pinned worktree"
 # setup.sh deploys both launchers when ~/.local/bin exists
 grep -q 'pi/launcher/pi' "$ROOT/setup.sh" && grep -q 'dsh/launcher/dsh' "$ROOT/setup.sh" && grep -q 'opencode/launcher/opencode2' "$ROOT/setup.sh" && grep -q 'Registered aidd-cc-v2' "$ROOT/setup.sh" && grep -q 'dsh/aidd-cc-native.mts" "$HOME/.dsh-aidd/pkg/aidd-cc-native.mts' "$ROOT/setup.sh" && ok "setup.sh copies the launchers, registers aidd-cc-v2 and deploys the dsh plugin" || bad "setup.sh does not copy the launchers"
 echo "--- $pass passed, $fail failed ---"

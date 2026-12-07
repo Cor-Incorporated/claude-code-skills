@@ -42,17 +42,24 @@ uncontrolled() {
 if [ ! -f "$GUARD" ] && ! grep -qF "\"$PLUGIN\"" "$CONFIG" 2>/dev/null; then
   uncontrolled "$PLUGIN is not listed in $CONFIG plugins and no guardrails launcher at $GUARD"
 fi
-# A guardrails launcher must decide its own profile and config directories before it reads anything from the launch
-# directory (Cor-Incorporated/opencode 5b4960d05d, `const PINNED`). An older one is refused, not run. There is no override; point OPENCODE_GUARDRAILS_BIN at a newer one.
-# On a machine with the fork checked out, a missing guardrails launcher is a setup gap, not the plain-upstream case.
+# Fork machine rules (no override; AIDD_CC_ALLOW_UNCONTROLLED does not apply to them):
+#  - with the fork checked out, a missing guardrails launcher is a setup gap, not the plain-upstream case;
+#  - the default launcher lives in the pinned worktree, which must be a real directory on a detached HEAD;
+#  - a guardrails launcher must decide its own profile and config directories before it reads anything from the launch
+#    directory (Cor-Incorporated/opencode 5b4960d05d, `const PINNED`). An older one is refused, not run.
+PIN="$HOME/Developer/opencode/.worktrees/opencode/guardrails-pin"
+MOVE_PIN="git -C ~/Developer/opencode fetch origin dev && git -C $PIN checkout --detach origin/dev"
+refuse() { echo "opencode2: $1 — refusing to start" >&2; exit 1; }
 if [ ! -f "$GUARD" ] && [ -d "$HOME/Developer/opencode/.git" ]; then
-  echo "opencode2: no guardrails launcher at $GUARD although the Cor fork is checked out — refusing to start; run bash ~/Developer/claude-code-skills/setup.sh or set OPENCODE_GUARDRAILS_BIN" >&2
-  exit 1
+  refuse "no guardrails launcher at $GUARD although the Cor fork is checked out; run bash ~/Developer/claude-code-skills/setup.sh or set OPENCODE_GUARDRAILS_BIN"
 fi
-pinned_list() { awk '/^const PINNED = \[/{on=1; next} on && /^\]/{exit} on' "$1" 2>/dev/null; }
+if [ -z "${OPENCODE_GUARDRAILS_BIN:-}" ] && [ -f "$GUARD" ]; then
+  [ -L "$PIN" ] && refuse "$PIN is a symlink, not the pinned worktree"
+  git -C "$PIN" symbolic-ref -q HEAD >/dev/null 2>&1 && refuse "$PIN is on a branch, not a detached commit; detach it: $MOVE_PIN"
+fi
+pinned_list() { awk '/^const PINNED = \[/{on=1; next} on && /^[[:space:]]*\]/{exit} on' "$1" 2>/dev/null; }
 if [ -f "$GUARD" ] && ! grep -qE '^[[:space:]]*"OPENCODE_CONFIG_DIR",' < <(pinned_list "$GUARD"); then
-  echo "opencode2: $GUARD does not pin its config directories before reading the launch directory (older than Cor-Incorporated/opencode 5b4960d05d) — refusing to start; run bash ~/Developer/claude-code-skills/setup.sh or set OPENCODE_GUARDRAILS_BIN to a newer guardrails launcher" >&2
-  exit 1
+  refuse "$GUARD does not pin its config directories before reading the launch directory (older than Cor-Incorporated/opencode 5b4960d05d); move the pinned worktree: $MOVE_PIN (or set OPENCODE_GUARDRAILS_BIN to a newer guardrails launcher)"
 fi
 
 # `run` is the subcommand only when it is the first non-flag argument (`opencode2 "please run tests"` is a TUI prompt)
