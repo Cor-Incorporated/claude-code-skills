@@ -208,7 +208,7 @@ if [ -d "$HOME/.local/bin" ]; then
   # Report what opencode2 will decide about the pinned worktree, so a refusal is seen here and not at the first run.
   if [ -d "$oc_fork/.git" ]; then
     oc_rc=0
-    oc_check="$(OPENCODE_GUARDRAILS_BIN='' OPENCODE_BIN_PATH=/usr/bin/true AIDD_CC_V2_PLUGIN="$(dirname "$OPENCODE_CONFIG")/plugins/aidd-cc-v2" bash "$HOME/.local/bin/opencode2" --version 2>&1 >/dev/null)" || oc_rc=$?
+    oc_check="$(cd "$(mktemp -d)" && OPENCODE_GUARDRAILS_BIN='' OPENCODE_BIN_PATH=/usr/bin/true AIDD_CC_V2_PLUGIN="$(dirname "$OPENCODE_CONFIG")/plugins/aidd-cc-v2" bash "$HOME/.local/bin/opencode2" --version 2>&1 >/dev/null)" || oc_rc=$?
     if [ "$oc_rc" -eq 0 ]; then echo "  opencode2 accepts the pinned worktree at $oc_pin"
     else echo "  WARNING opencode2 --version exits $oc_rc: $oc_check" >&2; fi
   fi

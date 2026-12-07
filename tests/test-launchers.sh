@@ -144,12 +144,18 @@ if [ "$rc" -eq 1 ] && printf '%s' "$o" | grep -q 'guardrails-pin.*although the C
 # the default pinned worktree: detached runs, a branch or a symlink is refused (a real git worktree of a fake fork)
 H2="$SB/home-pin"; F="$H2/Developer/opencode"; PIN="$F/.worktrees/opencode/guardrails-pin"; OC2="$OC2 HOME=$H2"
 mkdir -p "$F/packages/guardrails/bin" && cp "$SB/oc2/new-guard.js" "$F/packages/guardrails/bin/opencode-guardrails"
-git -C "$F" init -q && git -C "$F" -c user.email=t@t -c user.name=t add -A && git -C "$F" -c user.email=t@t -c user.name=t commit -qm init
-git -C "$F" worktree add -q --detach "$PIN" HEAD
+G="git -c user.email=t@t -c user.name=t -c commit.gpgsign=false -c core.hooksPath=/dev/null"
+$G -C "$F" init -q && $G -C "$F" add -A && $G -C "$F" commit -qm init
+# a plain directory inside a detached fork: git would answer for the fork, so it must be refused as not a worktree
+$G -C "$F" checkout -q --detach && mkdir -p "$PIN/packages/guardrails/bin" && cp "$SB/oc2/new-guard.js" "$PIN/packages/guardrails/bin/opencode-guardrails"
+o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 bash "$L" run x 2>&1)"; rc=$?
+if [ "$rc" -eq 1 ] && printf '%s' "$o" | grep -q 'is not a git worktree of its own'; then ok "opencode2 refuses a plain directory in place of the pinned worktree"; else bad "opencode2 plain-dir pin: rc=$rc [$o]"; fi
+mv "$PIN" "$SB/plain-pin-kept"
+$G -C "$F" worktree add -q --detach "$PIN" HEAD
 o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 bash "$L" run x 2>&1)"; rc=$?
 if [ "$rc" -eq 5 ]; then ok "opencode2 runs the pinned worktree on a detached HEAD by default"; else bad "opencode2 detached pin: rc=$rc [$o]"; fi
-git -C "$PIN" checkout -q -b moved
-o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 bash "$L" run x 2>&1)"; rc=$?
+$G -C "$PIN" checkout -q -b moved
+o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 AIDD_CC_ALLOW_UNCONTROLLED=1 bash "$L" run x 2>&1)"; rc=$?
 if [ "$rc" -eq 1 ] && printf '%s' "$o" | grep -q 'is on a branch'; then ok "opencode2 refuses the pinned worktree on a branch"; else bad "opencode2 branch pin: rc=$rc [$o]"; fi
 git -C "$F" worktree remove -f "$PIN" && ln -s "$F" "$PIN"
 o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 bash "$L" run x 2>&1)"; rc=$?

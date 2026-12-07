@@ -48,14 +48,21 @@ fi
 #  - a guardrails launcher must decide its own profile and config directories before it reads anything from the launch
 #    directory (Cor-Incorporated/opencode 5b4960d05d, `const PINNED`). An older one is refused, not run.
 PIN="$HOME/Developer/opencode/.worktrees/opencode/guardrails-pin"
-MOVE_PIN="git -C ~/Developer/opencode fetch origin dev && git -C $PIN checkout --detach origin/dev"
+MOVE_PIN="git -C ~/Developer/opencode fetch origin dev && git -C \"$PIN\" checkout --detach origin/dev"
+NEW_PIN="git -C ~/Developer/opencode worktree add --detach \"$PIN\" origin/dev"
 refuse() { echo "opencode2: $1 — refusing to start" >&2; exit 1; }
 if [ ! -f "$GUARD" ] && [ -d "$HOME/Developer/opencode/.git" ]; then
   refuse "no guardrails launcher at $GUARD although the Cor fork is checked out; run bash ~/Developer/claude-code-skills/setup.sh or set OPENCODE_GUARDRAILS_BIN"
 fi
 if [ -z "${OPENCODE_GUARDRAILS_BIN:-}" ] && [ -f "$GUARD" ]; then
-  [ -L "$PIN" ] && refuse "$PIN is a symlink, not the pinned worktree"
-  git -C "$PIN" symbolic-ref -q HEAD >/dev/null 2>&1 && refuse "$PIN is on a branch, not a detached commit; detach it: $MOVE_PIN"
+  [ -L "$PIN" ] && refuse "$PIN is a symlink, not the pinned worktree; remove the link, then: $NEW_PIN"
+  # git answers for the nearest repository, so first make sure that repository is the pinned worktree itself.
+  pin_top="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$PIN" rev-parse --show-toplevel 2>/dev/null)"
+  [ -n "$pin_top" ] && [ "$(cd "$pin_top" && pwd -P)" = "$(cd "$PIN" && pwd -P)" ] \
+    && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$PIN" rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1 \
+    || refuse "$PIN is not a git worktree of its own; remove it, then: $NEW_PIN"
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$PIN" symbolic-ref -q HEAD >/dev/null 2>&1 \
+    && refuse "$PIN is on a branch, not a detached commit; detach it where it is: git -C \"$PIN\" checkout --detach"
 fi
 pinned_list() { awk '/^const PINNED = \[/{on=1; next} on && /^[[:space:]]*\]/{exit} on' "$1" 2>/dev/null; }
 if [ -f "$GUARD" ] && ! grep -qE '^[[:space:]]*"OPENCODE_CONFIG_DIR",' < <(pinned_list "$GUARD"); then
