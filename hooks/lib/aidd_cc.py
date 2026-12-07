@@ -124,6 +124,16 @@ def _tool_input(payload: dict) -> dict:
     for alt in ("filePath", "path", "file"):
         if "file_path" not in ti and ti.get(alt):
             ti["file_path"] = ti[alt]
+    # Codex apply_patch sends the patch either as `patch` or as `command`. Both are an
+    # edit whose identity is the patch text and its first file: without this, every
+    # patch sent as `command` shared one empty key and the 4th unrelated patch of a
+    # session was blocked as "the same edit".
+    if (
+        "patch" not in ti
+        and _tool_name(payload, "") in ("Edit", "Write", "MultiEdit")
+        and str(ti.get("command") or "").lstrip().startswith("*** Begin Patch")
+    ):
+        ti["patch"] = str(ti["command"])
     if "content" not in ti and ti.get("patch"):  # Codex apply_patch
         ti["content"] = str(ti["patch"])
         mfile = re.search(r"\*\*\* (?:Update|Add|Delete) File: (\S+)", str(ti["patch"]))
