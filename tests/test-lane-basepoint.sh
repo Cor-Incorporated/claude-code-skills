@@ -15,18 +15,105 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CHECK="$ROOT/scripts/lane-basepoint-check.sh"
-SB="$(mktemp -d)"
+SB="$(mktemp -d "${TMPDIR:-/tmp}/lane-basepoint.XXXXXXXX")" || exit 1
 trap 'rm -rf "$SB"' EXIT
 export AIDD_LEDGER_SOURCE=test
-export HOME="$SB/home"
-mkdir -p "$HOME/.claude/hooks/lib"
-cp "$ROOT/hooks/lib/aidd-ledger.sh" "$HOME/.claude/hooks/lib/aidd-ledger.sh"
-LEDGER="$HOME/.claude/hooks/ledger/guard-ledger.jsonl"
 
 pass=0
 fail=0
 ok() { echo "PASS: $1"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $1"; fail=$((fail + 1)); }
+
+check_declaration_case() {
+  local label="$1" mode="$2" explicit="$3" expected_rc="$4" provenance="$5"
+  local out rc=0 ledger_path="$SB/declaration-ledger.jsonl"
+  local args=("$mode" "$declaration_worktree")
+  if [ "$mode" = basepoint-ref ]; then
+    args+=(origin/develop)
+  fi
+  : >"$ledger_path"
+  out="$(LANE_BASE="$explicit" LANE_BEHIND_LIMIT=0 LANE_BASEPOINT_ENFORCE=1 LANE_PATHS=README.md \
+    AIDD_LEDGER_PATH="$ledger_path" bash "$CHECK" "${args[@]}" 2>&1)" || rc=$?
+  if [ "$rc" -eq "$expected_rc" ] && [[ "$out" == *"$provenance"* ]] &&
+    grep -Fq -- "$provenance" "$ledger_path"; then
+    ok "$label (exit=$rc, $provenance)"
+  else
+    bad "$label (expected exit=$expected_rc, got=$rc, expected $provenance)"
+    printf '%s\n' "$out"
+  fi
+}
+
+test_base_declaration() (
+  local origin="$SB/declaration-origin.git" declaration_worktree="$SB/declaration-worktree"
+  local declaration="$declaration_worktree/.aidd/lane-base"
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file
+  git init --quiet --bare --initial-branch=main "$origin" || exit 1
+  git -C "$origin" fast-import --quiet <<'EOF' || exit 1
+commit refs/heads/develop
+mark :1
+committer Fixture <fixture@example.invalid> 1 +0000
+data 4
+seed
+
+commit refs/heads/main
+committer Fixture <fixture@example.invalid> 2 +0000
+data 4
+main
+from :1
+
+reset refs/heads/feature/x
+from :1
+
+EOF
+  git clone --quiet --branch develop "$origin" "$declaration_worktree" || exit 1
+  mkdir "$declaration_worktree/.aidd" || exit 1
+
+  echo "=== base declaration ==="
+  printf ' \tdevelop \r\nmain\n' >"$declaration"
+  check_declaration_case 'valid declaration, pre-launch' basepoint-ref '' 0 \
+    'base_origin=declared base=origin/develop'
+  printf %s develop >"$declaration"
+  check_declaration_case 'valid declaration without newline, worktree' basepoint '' 0 \
+    'base_origin=declared base=origin/develop'
+  check_declaration_case 'valid declaration, overlap' overlap '' 0 \
+    'base_origin=declared base=origin/develop'
+  check_declaration_case 'environment overrides declaration' basepoint-ref origin/main 1 \
+    'base_origin=explicit base=origin/main'
+
+  printf '%s\n' feature/x >"$declaration"
+  check_declaration_case 'unsupported branch falls back' basepoint-ref '' 1 \
+    'base_origin=declared-ignored base=origin/main reason=unsupported-branch fallback_base_origin=origin-head'
+  git -C "$declaration_worktree" update-ref refs/tags/origin/master HEAD || exit 1
+  printf '%s\n' master >"$declaration"
+  check_declaration_case 'missing remote branch falls back' basepoint-ref '' 1 \
+    'base_origin=declared-ignored base=origin/main reason=missing-origin-ref fallback_base_origin=origin-head'
+  printf ' \t\n' >"$declaration"
+  check_declaration_case 'empty declaration falls back' basepoint-ref '' 1 \
+    'base_origin=declared-ignored base=origin/main reason=empty fallback_base_origin=origin-head'
+  rm "$declaration"
+  check_declaration_case 'missing declaration falls back' basepoint-ref '' 1 \
+    'base_origin=declared-ignored base=origin/main reason=missing fallback_base_origin=origin-head'
+  mkdir "$declaration" || exit 1
+  check_declaration_case 'unreadable declaration falls back' basepoint-ref '' 1 \
+    'base_origin=declared-ignored base=origin/main reason=unreadable fallback_base_origin=origin-head'
+
+  printf '%s\n' "--- $pass passed, $fail failed (base declaration) ---"
+  [[ "$fail" -eq 0 ]]
+)
+
+test_base_declaration
+declaration_rc=$?
+if [ "${1:-}" = --declaration-only ]; then
+  exit "$declaration_rc"
+fi
+if [ "$declaration_rc" -ne 0 ]; then
+  bad "base declaration cases failed"
+fi
+
+mkdir -p "$SB/hooks/lib"
+cp "$ROOT/hooks/lib/aidd-ledger.sh" "$SB/hooks/lib/aidd-ledger.sh"
+LEDGER="$SB/guard-ledger.jsonl"
+export AIDD_LEDGER_PATH="$LEDGER"
 
 git_q() { git -C "$1" -c user.email=t@example.com -c user.name=t "${@:2}"; }
 

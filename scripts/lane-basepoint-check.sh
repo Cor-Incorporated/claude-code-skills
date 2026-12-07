@@ -70,43 +70,78 @@ PY
 die() { printf '::error::%s\n' "$*" >&2; }
 note() { printf '[lane-basepoint] %s\n' "$*" >&2; }
 
-# resolve_base <worktree> — base ブランチ名を決める。
-# 明示 > origin/HEAD > develop > main。推測した場合はその旨を出す。
-#
-# stdout は "<出所> <base>" の 2 語（出所は explicit / origin-head / fallback）。
-# 呼び出しが $( ) なので、**変数代入では出所が親シェルへ伝わらない**
-# （2026-09-03 実測: 分岐は書いたのに 1 行も出力されなかった）。値に載せる。
-# ブロックメッセージが base を名指すとき、**その base をどこから得たか**を
-# 出せるようにするため。
-#
-# 2026-09-03 実測: `refs/remotes/origin/HEAD` は **ローカルにキャッシュされた宣言**で、
-# リモートの実体と黙って乖離する。ccs のローカルが `main` を指したまま
-# （GitHub の既定は `develop`）になっており、**develop 起点の正当なレーン発射が
-# 全部 block されていた。** メッセージは「origin/main より 8 commit 古い」とだけ言い、
-# **その `main` がどこから来たのかを言わなかった**ので、原因に辿り着けない。
-#
-# hook からネットワークを叩いて実体を取りに行くことはしない。PreToolUse hook が
-# ネットワークに依存すると遅延と fail-open の経路が増える。代わりに
-# **出所を明示して、更新コマンドを実値で出す**（runbook.md 実値主義）。
-LANE_BASE_ORIGIN=""
+LANE_BASE_ORIGIN=unresolved
+LANE_RESOLVED_BASE=""
+LANE_BASE_DECLARATION_REASON=""
+LANE_BASE_CONTEXT=""
+
+# resolve_base <worktree> — LANE_BASE、作業木の宣言、origin/HEAD、従来の候補の順。
 resolve_base() {
-  local wt="$1" ref
+  local wt="$1" root declaration candidate ref
   if [ -n "${LANE_BASE:-}" ]; then
-    printf 'explicit %s' "${LANE_BASE#origin/}"
+    LANE_BASE_ORIGIN=explicit
+    LANE_RESOLVED_BASE="${LANE_BASE#origin/}"
     return 0
   fi
+
+  LANE_BASE_DECLARATION_REASON=missing
+  if root="$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null)"; then
+    declaration="$root/.aidd/lane-base"
+    if [ -e "$declaration" ] || [ -L "$declaration" ]; then
+      LANE_BASE_DECLARATION_REASON=unreadable
+      if [ -f "$declaration" ] && [ -r "$declaration" ] &&
+        candidate="$(python3 - "$declaration" 2>/dev/null <<'PY'
+import sys
+
+with open(sys.argv[1], "rb") as declaration:
+    value = declaration.readline().decode("utf-8", errors="replace").strip()
+if value in ("develop", "main", "master"):
+    print(value)
+else:
+    print("unsupported-branch" if value else "empty")
+PY
+)"; then
+        case "$candidate" in
+          develop | main | master)
+            if git -C "$wt" rev-parse --verify --quiet "refs/remotes/origin/$candidate" >/dev/null 2>&1; then
+              LANE_BASE_ORIGIN=declared
+              LANE_RESOLVED_BASE="$candidate"
+              LANE_BASE_DECLARATION_REASON=""
+              return 0
+            fi
+            LANE_BASE_DECLARATION_REASON=missing-origin-ref
+            ;;
+          *) LANE_BASE_DECLARATION_REASON="$candidate" ;;
+        esac
+      fi
+    fi
+  fi
+
   ref="$(git -C "$wt" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
   if [ -n "$ref" ]; then
-    printf 'origin-head %s' "${ref##*/}"
+    LANE_BASE_ORIGIN=origin-head
+    LANE_RESOLVED_BASE="${ref##*/}"
     return 0
   fi
-  for cand in develop main master; do
-    if git -C "$wt" rev-parse --verify --quiet "origin/$cand" >/dev/null 2>&1; then
-      printf 'fallback %s' "$cand"
+  for candidate in develop main master; do
+    if git -C "$wt" rev-parse --verify --quiet "origin/$candidate" >/dev/null 2>&1; then
+      LANE_BASE_ORIGIN=fallback
+      LANE_RESOLVED_BASE="$candidate"
       return 0
     fi
   done
   return 1
+}
+
+describe_base() {
+  local base="${1:+origin/$1}"
+  base="${base:-unresolved}"
+  if [ -n "$LANE_BASE_DECLARATION_REASON" ]; then
+    LANE_BASE_CONTEXT="base_origin=declared-ignored base=$base reason=$LANE_BASE_DECLARATION_REASON fallback_base_origin=$LANE_BASE_ORIGIN"
+  else
+    LANE_BASE_CONTEXT="base_origin=$LANE_BASE_ORIGIN base=$base"
+  fi
+  note "$LANE_BASE_CONTEXT"
 }
 
 # check_basepoint_ref <repo> <commit-ish> <base>
@@ -125,11 +160,13 @@ check_basepoint_ref() {
     note "fetch origin $base に失敗（オフライン？）。ローカルの origin/$base で判定する"
   if ! git -C "$repo" rev-parse --verify --quiet "origin/$base" >/dev/null 2>&1; then
     note "origin/$base が解決できない: 基点判定を省略する"
+    ledger measure stale-basepoint "base unresolved ($LANE_BASE_CONTEXT)" '{}'
     return 0
   fi
   start="$(git -C "$repo" rev-parse --verify --quiet "${ref}^{commit}" 2>/dev/null || true)"
   if [ -z "$start" ]; then
     note "起点 '$ref' を解決できない: 基点判定を省略する（新規ブランチの可能性）"
+    ledger measure stale-basepoint "start unresolved ($LANE_BASE_CONTEXT)" '{}'
     return 0
   fi
   behind="$(git -C "$repo" rev-list --count "$start..origin/$base" 2>/dev/null || echo 0)"
@@ -142,7 +179,7 @@ check_basepoint_ref() {
   # 意図した check_basepoint ではなく本関数を変異させてしまう（実測で踏んだ）。
   if [ "$BEHIND_LIMIT" -ge "$behind" ]; then
     note "起点 OK: '$ref' は origin/$base より $behind commit 遅れ"
-    ledger pass stale-basepoint "behind=$behind (pre-launch)" "$subject"
+    ledger pass stale-basepoint "behind=$behind (pre-launch, $LANE_BASE_CONTEXT)" "$subject"
     return 0
   fi
 
@@ -169,7 +206,7 @@ check_basepoint_ref() {
       die "  base '${base}' の出所: LANE_BASE による明示指定"
       ;;
   esac
-  ledger block stale-basepoint "start ref '$ref' is $behind commits behind origin/$base (pre-launch, base_origin=${LANE_BASE_ORIGIN:-unknown})" "$subject"
+  ledger block stale-basepoint "start ref '$ref' is $behind commits behind origin/$base (pre-launch, $LANE_BASE_CONTEXT)" "$subject"
   return 1
 }
 
@@ -179,7 +216,7 @@ check_basepoint() {
     note "fetch origin $base に失敗（オフライン？）。ローカルの origin/$base で判定する"
   if ! git -C "$wt" rev-parse --verify --quiet "origin/$base" >/dev/null 2>&1; then
     die "origin/$base が解決できない。LANE_BASE で base を明示すること。"
-    ledger error stale-basepoint "origin/$base 未解決" \
+    ledger error stale-basepoint "origin/$base 未解決 ($LANE_BASE_CONTEXT)" \
       "$(printf '{"worktree":"%s","base":"%s"}' "$wt" "$base")"
     return 2
   fi
@@ -191,7 +228,7 @@ check_basepoint() {
 
   if [ "$behind" -le "$BEHIND_LIMIT" ]; then
     note "基点 OK: origin/$base より $behind commit 遅れ (ahead $ahead)"
-    ledger pass stale-basepoint "behind=$behind" "$subject"
+    ledger pass stale-basepoint "behind=$behind ($LANE_BASE_CONTEXT)" "$subject"
     return 0
   fi
 
@@ -199,7 +236,7 @@ check_basepoint() {
   die "  その間に他レーンの成果が ${base} へ入っている可能性がある。"
   die "  同一ファイルを独立に再実装すると add/add 競合になり、成熟度の低い側が破棄される。"
   die "  切り直す:  git -C ${wt} fetch origin ${base} && git -C ${wt} rebase origin/${base}"
-  ledger block stale-basepoint "worktree is $behind commits behind origin/$base" "$subject"
+  ledger block stale-basepoint "worktree is $behind commits behind origin/$base ($LANE_BASE_CONTEXT)" "$subject"
   return 1
 }
 
@@ -233,12 +270,12 @@ print(json.dumps({"worktree": sys.argv[1], "base": "origin/" + sys.argv[2],
 
   if [ "$dupes" -eq 0 ]; then
     note "重複なし: 新規作成ファイルはいずれも origin/$base に存在しない"
-    ledger pass duplicate-implementation "duplicates=0" "$subject"
+    ledger pass duplicate-implementation "duplicates=0 ($LANE_BASE_CONTEXT)" "$subject"
     return 0
   fi
   die "add/add 競合が ${dupes} 件見込まれる。マージ前に、真に新規な部分だけを"
   die "  新規ファイルへ分離すること（既存ファイルへの追加は interface 宣言に留める）。"
-  ledger block duplicate-implementation "$dupes duplicate file(s) vs origin/$base" "$subject"
+  ledger block duplicate-implementation "$dupes duplicate file(s) vs origin/$base ($LANE_BASE_CONTEXT)" "$subject"
   return 1
 }
 
@@ -365,11 +402,12 @@ PY
 check_overlap() {
   local repo="$1" wt self_wt hits=0 report="" changed base overlap subject stale_note
   [ -n "${LANE_PATHS:-}" ] || { note "LANE_PATHS 未宣言: 担当領域の重複判定を省略する"; return 0; }
-  _rb="$(resolve_base "$repo" 2>/dev/null || true)"
-  LANE_BASE_ORIGIN="${_rb%% *}"; base="${_rb#* }"
-  [ "$_rb" = "$base" ] && LANE_BASE_ORIGIN=""
-  [ -n "$base" ] || { note "base を決められない: 担当領域の重複判定を省略する"; return 0; }
-  base="${base#origin/}"
+  if ! resolve_base "$repo" || [ -z "$LANE_RESOLVED_BASE" ]; then
+    note "base を決められない: 担当領域の重複判定を省略する"
+    return 0
+  fi
+  base="${LANE_RESOLVED_BASE#origin/}"
+  describe_base "$base"
   self_wt="$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null || true)"
 
   while IFS= read -r wt; do
@@ -421,14 +459,14 @@ print(json.dumps({"repo": sys.argv[1],
 
   if [ "$hits" -eq 0 ]; then
     note "担当領域の重複なし: 宣言したパスを触っている稼働中 worktree は無い"
-    ledger pass lane-area-overlap "overlap=0" "$subject"
+    ledger pass lane-area-overlap "overlap=0 ($LANE_BASE_CONTEXT)" "$subject"
     return 0
   fi
   note "担当領域が稼働中の ${hits} レーンと重複している（着地前なので base には現れない）:"
   printf '%s\n' "$report" >&2
   note "  未merge のものは調整が要る（同じファイルを独立に実装すると add/add になる）。"
   note "  陳腐化の疑いのものは掃除が要る（掃除は「マージ済み + 7 日」限定。本数を KPI にしない）。"
-  ledger warn lane-area-overlap "overlap with $hits live worktree(s)" "$subject"
+  ledger warn lane-area-overlap "overlap with $hits live worktree(s) ($LANE_BASE_CONTEXT)" "$subject"
   return 0
 }
 
@@ -449,7 +487,7 @@ usage: lane-basepoint-check.sh <basepoint|duplicates|check> <worktree-path> [bas
   overlap         LANE_PATHS 宣言が稼働中の他 worktree と重なるか（警告のみ、常に 0）
 
 env:
-  LANE_BASE                 base ブランチ名を明示（既定: origin/HEAD -> develop -> main）
+  LANE_BASE                 base ブランチ名を明示（既定: .aidd/lane-base -> origin/HEAD -> develop/main/master）
   LANE_BEHIND_LIMIT         許容する behind commit 数（既定 0）
   LANE_BASEPOINT_ENFORCE    0 で警告のみへ降格（降格したことを台帳へ記帳する）
   LANE_PATHS                触る予定のパス（改行区切り）。overlap の判定材料
@@ -492,10 +530,18 @@ main() {
       git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || {
         die "git リポジトリではない: $repo"; return 2; }
       if [ -z "$rbase" ]; then
-        _rb="$(resolve_base "$repo")" || { note "base を決められない: 判定を省略"; return 0; }
-        LANE_BASE_ORIGIN="${_rb%% *}"; rbase="${_rb#* }"
+        resolve_base "$repo" || {
+          describe_base ""
+          note "base を決められない: 判定を省略"
+          ledger measure stale-basepoint "$LANE_BASE_CONTEXT" '{}'
+          return 0
+        }
+        rbase="$LANE_RESOLVED_BASE"
+      else
+        LANE_BASE_ORIGIN=argument
       fi
       rbase="${rbase#origin/}"
+      describe_base "$rbase"
       check_basepoint_ref "$repo" "$ref" "$rbase"
       local rrc=$?
       if [ "$rrc" -eq 1 ] && [ "${LANE_BASEPOINT_ENFORCE:-1}" = "0" ]; then
@@ -518,12 +564,18 @@ main() {
     return 2
   fi
   if [ -z "$base" ]; then
-    _rb="$(resolve_base "$wt")" && { LANE_BASE_ORIGIN="${_rb%% *}"; base="${_rb#* }"; } || {
+    resolve_base "$wt" || {
+      describe_base ""
       die "base ブランチを決められない。LANE_BASE で明示すること。"
+      ledger error stale-basepoint "$LANE_BASE_CONTEXT" '{}'
       return 2
     }
+    base="$LANE_RESOLVED_BASE"
+  else
+    LANE_BASE_ORIGIN=argument
   fi
   base="${base#origin/}"
+  describe_base "$base"
 
   local rc=0 sub=0
   if [ "$mode" = basepoint ] || [ "$mode" = check ]; then
