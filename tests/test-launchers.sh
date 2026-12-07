@@ -146,9 +146,10 @@ H2="$SB/home-pin"; F="$H2/Developer/opencode"; PIN="$F/.worktrees/opencode/guard
 mkdir -p "$F/packages/guardrails/bin" && cp "$SB/oc2/new-guard.js" "$F/packages/guardrails/bin/opencode-guardrails"
 G="git -c user.email=t@t -c user.name=t -c commit.gpgsign=false -c core.hooksPath=/dev/null"
 $G -C "$F" init -q && $G -C "$F" add -A && $G -C "$F" commit -qm init
-# a plain directory inside a detached fork: git would answer for the fork, so it must be refused as not a worktree
+# a plain directory inside a detached fork: git would answer for the fork, so it must be refused as not a worktree;
+# GIT_DIR from the caller would make git take the plain directory as the work tree, so the check must ignore it
 $G -C "$F" checkout -q --detach && mkdir -p "$PIN/packages/guardrails/bin" && cp "$SB/oc2/new-guard.js" "$PIN/packages/guardrails/bin/opencode-guardrails"
-o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 bash "$L" run x 2>&1)"; rc=$?
+o="$(env -u OPENCODE_GUARDRAILS_BIN $OC2 GIT_DIR="$F/.git" bash "$L" run x 2>&1)"; rc=$?
 if [ "$rc" -eq 1 ] && printf '%s' "$o" | grep -q 'is not a git worktree of its own'; then ok "opencode2 refuses a plain directory in place of the pinned worktree"; else bad "opencode2 plain-dir pin: rc=$rc [$o]"; fi
 mv "$PIN" "$SB/plain-pin-kept"
 $G -C "$F" worktree add -q --detach "$PIN" HEAD

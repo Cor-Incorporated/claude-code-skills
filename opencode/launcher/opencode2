@@ -44,7 +44,8 @@ if [ ! -f "$GUARD" ] && ! grep -qF "\"$PLUGIN\"" "$CONFIG" 2>/dev/null; then
 fi
 # Fork machine rules (no override; AIDD_CC_ALLOW_UNCONTROLLED does not apply to them):
 #  - with the fork checked out, a missing guardrails launcher is a setup gap, not the plain-upstream case;
-#  - the default launcher lives in the pinned worktree, which must be a real directory on a detached HEAD;
+#  - the default launcher lives in the pinned worktree, which must be a git worktree of its own (not a symlink, not a
+#    plain directory inside another repository) on a detached HEAD;
 #  - a guardrails launcher must decide its own profile and config directories before it reads anything from the launch
 #    directory (Cor-Incorporated/opencode 5b4960d05d, `const PINNED`). An older one is refused, not run.
 PIN="$HOME/Developer/opencode/.worktrees/opencode/guardrails-pin"
