@@ -7,7 +7,10 @@
 # this script decides which block counts. --evidence <file> adds a local file that holds blocks.
 # --json prints one JSON object on stdout and the usual lines on stderr.
 # Counted critical, high, and medium findings contribute to MUST FIX (exit 1).
-# A stale review takes precedence (exit 2). --require-evidence adds exit 3 for missing or incomplete evidence.
+# A stale review takes precedence (exit 2), followed by MUST FIX (exit 1).
+# --require-evidence adds exit 3 for missing or incomplete evidence.
+# An unreadable --evidence file is rejected, leaving other sources counted. It makes the evidence incomplete
+# and returns exit 2 if none of the verdicts above apply.
 # An --evidence flag without a file path is an input error (exit 2).
 set -euo pipefail
 
@@ -75,6 +78,7 @@ STALE_WARNING=""
 EVIDENCE_COUNTED=0
 EVIDENCE_INCOMPLETE=1
 EVIDENCE_MUST_FIX=0
+EVIDENCE_FILE_ERROR=0
 
 # Keep the legacy severity patterns, but only apply them outside evidence blocks.
 strip_review_evidence() {
@@ -242,7 +246,7 @@ else
         EVIDENCE_RESULT="$EVIDENCE_DIR/result.json"
         python3 -I "$EVIDENCE_PY" "${EVIDENCE_ARGS[@]}" --json </dev/null >"$EVIDENCE_RESULT" 2>/dev/null || EVIDENCE_RC=$?
         case "$EVIDENCE_RC" in
-            0|2|3) ;; # Success, a structured input error, or no counted blocks.
+            0|2|3) ;; # Success, an input error with a JSON report, or no counted blocks.
             *)
                 note_evidence_error "lib/review_evidence.py exited ${EVIDENCE_RC}"
                 EVIDENCE_RESULT=""
@@ -280,8 +284,10 @@ if error:
 counted = result["counted"] or 0
 findings = result.get("findings_total", {})
 blocking_findings = sum(findings.get(severity, 0) for severity in ("critical", "high", "medium"))
+# Only a partial helper report marks an unreadable --evidence file as incomplete.
+file_error = code == "2" and result.get("incomplete") is True
 # Send the summary fields to Bash before the report it will publish.
-print(counted, int(bool(error)), blocking_findings)
+print(counted, int(bool(error)), blocking_findings, int(file_error))
 
 if mode == "true":
     doc = dict(field.split("=", 1) for field in fields)
@@ -295,7 +301,10 @@ if mode == "true":
     print(json.dumps(doc, indent=2, sort_keys=True))
 else:
     for block in result["blocks"]:
-        print("  {decision}: {reason} [{source}:{line}]".format(**block))
+        location = block["source"]
+        if block["line"] is not None:
+            location += ":%d" % block["line"]
+        print("  %s: %s [%s]" % (block["decision"], block["reason"], location))
     print("  review-evidence counted=%d rejected=%d%s" % (
         counted, result["rejected"] or 0, " incomplete=1" if error else ""))
 ' "$JSON_OUTPUT" "$EVIDENCE_RESULT" "$EVIDENCE_RC" "$EVIDENCE_ERROR" \
@@ -311,7 +320,7 @@ if command -v python3 >/dev/null 2>&1; then
     FALLBACK_EVIDENCE_ERROR="$FORMAT_ERROR"
     if FORMATTED_EVIDENCE=$(format_evidence) &&
         printf '%s\n' "${FORMATTED_EVIDENCE#*$'\n'}" >&"$EVIDENCE_OUTPUT_FD"; then
-        read -r EVIDENCE_COUNTED EVIDENCE_INCOMPLETE EVIDENCE_MUST_FIX <<<"${FORMATTED_EVIDENCE%%$'\n'*}"
+        read -r EVIDENCE_COUNTED EVIDENCE_INCOMPLETE EVIDENCE_MUST_FIX EVIDENCE_FILE_ERROR <<<"${FORMATTED_EVIDENCE%%$'\n'*}"
         MUST_FIX=$((MUST_FIX + EVIDENCE_MUST_FIX))
     else
         FORMAT_RC=$?
@@ -365,7 +374,7 @@ elif [ "$MUST_FIX" -gt 0 ]; then
     REVIEW_EXIT=1
 elif [ "$SHOULD_FIX" -gt 0 ]; then
     echo "⚠️  SHOULD FIX items remain. Consider addressing before merge."
-else
+elif [ "$EVIDENCE_FILE_ERROR" -eq 0 ]; then
     echo "✅ No blocking issues found."
 fi
 
@@ -378,8 +387,12 @@ if [ "$EVIDENCE_INCOMPLETE" -eq 1 ]; then
 fi
 if [ -n "$EVIDENCE_VERDICT" ]; then
     printf '%s\n' "$EVIDENCE_VERDICT"
-    if $REQUIRE_EVIDENCE && [ "$REVIEW_EXIT" -eq 0 ]; then
-        REVIEW_EXIT=3
+    if [ "$REVIEW_EXIT" -eq 0 ]; then
+        if $REQUIRE_EVIDENCE; then
+            REVIEW_EXIT=3
+        elif [ "$EVIDENCE_FILE_ERROR" -eq 1 ]; then
+            REVIEW_EXIT=2
+        fi
     fi
 fi
 exit "$REVIEW_EXIT"

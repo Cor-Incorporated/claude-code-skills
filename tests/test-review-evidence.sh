@@ -618,10 +618,18 @@ PY
              and .counted == null and .rejected == null and .blocks == [] and (has("incomplete") | not)'
         assert_err "helper --json: a bad --head has no duplicate diagnostic on stderr" 2 ""
     fi
-    expect_json "--json: an unreadable --evidence FILE is the same error object" 2 \
+    TEXT="$(block)"
+    expect_json "--json: an unreadable --evidence FILE is rejected alongside counted stdin" 2 \
         '.error == "cannot read --evidence '"$SB"'/missing.txt: No such file or directory"
-         and .counted == null and .rejected == null and .blocks == [] and (has("incomplete") | not)' \
+         and .counted == 1 and .rejected == 1 and .incomplete == true and (.blocks | length) == 2
+         and any(.blocks[]; .source == "stdin" and .decision == "counted")
+         and any(.blocks[]; .source == "'"$SB"'/missing.txt" and .decision == "rejected"
+             and .line == null and (.reason | contains("'"$SB"'/missing.txt: No such file or directory")))' \
         --head "$HEAD" --json --evidence "$SB/missing.txt"
+    expect_json "--json: an unreadable --bodies-json FILE still stops evaluation" 2 \
+        '.error == "cannot read --bodies-json '"$SB"'/missing.json: No such file or directory"
+         and .counted == null and .rejected == null and .blocks == [] and (has("incomplete") | not)' \
+        --head "$HEAD" --json --bodies-json "$SB/missing.json"
 
     TEXT="$findings_text"
     expect_json "S1: JSON includes numeric findings per counted block and a counted-only total" 0 \
@@ -1013,11 +1021,40 @@ Review-Evidence-Id: $(file_sha256 "$SB/evidence-two.txt")"
     run_check 123 --evidence "$SB/evidence.txt"
     want "S4: the script rejects a file without an ID in the PR posts" 0 "review-evidence counted=0 rejected=1"
     run_check 123 --evidence "$SB/missing.txt"
-    want_err "an unreadable --evidence FILE is one line on stderr; the exit code is unchanged" 0 \
+    want_err "an unreadable --evidence FILE is an input error (exit 2) and names the path" 2 \
         "review-evidence: cannot read --evidence $SB/missing.txt"
-    want "an unreadable --evidence FILE: Source 4 is incomplete and counted nothing" 0 \
-        "review-evidence counted=0 rejected=0 incomplete=1"
-    want_err_count "an unreadable --evidence FILE: exactly one review-evidence line on stderr" 0 1 '^review-evidence'
+    want "an unreadable --evidence FILE: Source 4 is incomplete, with one rejection" 2 \
+        "review-evidence counted=0 rejected=1 incomplete=1"
+    want_err_count "an unreadable --evidence FILE: exactly one review-evidence line on stderr" 2 1 '^review-evidence'
+
+    FAKE_BLOCK_WHERE=reviews
+    FAKE_BLOCK_FILE="$SB/critical-block.json"
+    block_file critical-block "${FAKE_BLOCK/critical=0/critical=1}" \
+        || die "the critical review block could not be written" "$FAKE_BLOCK_FILE"
+    run_check 123 --evidence "$SB/missing.txt"
+    want_line "a counted PR post with critical=1 and an unreadable file: MUST FIX is 1, exit 1" 1 \
+        "  MUST FIX:   1"
+    want_line "a counted PR post with critical=1 and an unreadable file: the findings contribution is shown" 1 \
+        "  review-evidence findings: 1 added to MUST FIX"
+    want_last "a counted PR post with critical=1 and an unreadable file: final verdict is incomplete" 1 \
+        "Second-reader evidence incomplete"
+    FAKE_BLOCK_FILE="$SB/block.json"
+    run_check 123 --evidence "$SB/missing.txt"
+    want "a clean counted PR post and an unreadable file: still counted, exit 2" 2 \
+        "review-evidence counted=1 rejected=1 incomplete=1"
+    want_last "a clean counted PR post and an unreadable file: final verdict is incomplete" 2 \
+        "Second-reader evidence incomplete"
+    want_not "a clean counted PR post and an unreadable file: no success message" 2 "No blocking issues found"
+    run_check 123 --evidence "$SB/missing.txt" --require-evidence
+    want_last "S3: a clean counted PR post and an unreadable file: --require-evidence exits 3" 3 \
+        "Second-reader evidence incomplete"
+    FAKE_EVIDENCE_IDS="Review-Evidence-Id: $(file_sha256 "$SB/evidence-two.txt")"
+    run_check 123 --json --evidence "$SB/missing.txt" --evidence "$SB/evidence-two.txt"
+    want_json "a clean counted PR post and a linked file still count after an unreadable file" 2 \
+        '.must_fix == 0 and .review_evidence.counted == 2 and .review_evidence.rejected == 1
+         and .review_evidence.incomplete == true
+         and any(.review_evidence.blocks[]; .source == "'"$SB"'/evidence-two.txt" and .decision == "counted")'
+    FAKE_EVIDENCE_IDS=""
 
     echo "--- --json ---"
     FAKE_BLOCK_WHERE=reviews
@@ -1038,10 +1075,10 @@ Review-Evidence-Id: $(file_sha256 "$SB/evidence-two.txt")"
     run_check 123 --json
     want_json "--json with no block: counted=0, exit 0" 0 '.review_evidence.counted == 0 and .review_evidence.blocks == []'
     run_check 123 --json --evidence "$SB/missing.txt"
-    want_json "--json with an unreadable file: review_evidence.error names the path" 0 \
+    want_json "--json with an unreadable file: review_evidence.error names the path" 2 \
         '.review_evidence.error == "cannot read --evidence '"$SB"'/missing.txt: No such file or directory"
-         and .review_evidence.counted == null and .review_evidence.rejected == null
-         and .review_evidence.blocks == [] and .review_evidence.incomplete == true'
+         and .review_evidence.counted == 0 and .review_evidence.rejected == 1
+         and .review_evidence.blocks[0].decision == "rejected" and .review_evidence.incomplete == true'
     run_check '12"x\y' --json
     want_json "--json: a PR number with a quote and a backslash is escaped" 0 '.pr == "12\"x\\y"'
 
@@ -1213,14 +1250,14 @@ EOF
     FAKE_BLOCK_WHERE=none
     FAKE_BOT_ISSUE_BODY=summary
     run_check 123 --latest-only --json --evidence "$SB/missing.txt"
-    want_json "the helper fails (exit 2): a stale review is still exit 2 and the JSON says why" 2 \
-        '.stale == true and .review_evidence.counted == null and .review_evidence.rejected == null
+    want_json "an unreadable file: a stale review is still exit 2 and the JSON says why" 2 \
+        '.stale == true and .review_evidence.counted == 0 and .review_evidence.rejected == 1
          and .review_evidence.incomplete == true
          and (.review_evidence.error | contains("cannot read --evidence"))'
-    want_err_count "the helper fails (exit 2): exactly one review-evidence line on stderr" 2 1 '^review-evidence'
+    want_err_count "an unreadable file with a stale review: exactly one review-evidence line on stderr" 2 1 '^review-evidence'
     FAKE_BOT_MUST_FIX=1
     run_check 123 --json --evidence "$SB/missing.txt"
-    want_json "the helper fails with a MUST FIX: still exit 1" 1 \
+    want_json "an unreadable file with a legacy MUST FIX: still exit 1" 1 \
         '.must_fix == 1 and (.review_evidence.error | contains("cannot read --evidence"))'
     FAKE_BOT_MUST_FIX=0
     # a helper that dies: a copy of the script with a lib/review_evidence.py that exits 7

@@ -9,7 +9,8 @@ Stdin and each --evidence FILE are each one comment. Each JSON array entry from
 source and body fields. Blocks never span comments. Both options accept only
 regular files, up to 1 MiB for --evidence and 16 MiB for --bodies-json. Nothing is fetched.
 An --evidence file counts only if a --bodies-json comment has a Review-Evidence-Id
-line matching the SHA-256 of the entire file.
+line matching the SHA-256 of the entire file. An unreadable --evidence file is
+rejected and makes the result incomplete (exit 2); other sources are still evaluated.
 A block starts at a line whose key is ``Review-Evidence`` and is that line plus the
 consecutive lines whose key is one of ``KEYS``. A blank line, a line with any other
 key, or the end of the text ends it. Every block prints one line, ``counted:`` or
@@ -384,8 +385,8 @@ def format_findings(findings):
     return " ".join("%s=%d" % (severity, findings[severity]) for severity in FINDING_KEYS)
 
 
-def report(results, as_json):
-    """The per-block lines or objects, and the totals, in the chosen format."""
+def report(results, as_json, file_errors):
+    """The per-block results, totals and any evidence file errors in the chosen format."""
     counted = 0
     findings_total = dict.fromkeys(FINDING_KEYS, 0)
     for _, decision, _, seen in results:
@@ -400,12 +401,17 @@ def report(results, as_json):
             "counted": counted, "rejected": rejected, "blocks": blocks,
             "findings_total": findings_total,
         }
+        if file_errors:
+            document.update(error="; ".join(file_errors), incomplete=True)
         return json.dumps(document, indent=2, sort_keys=True)
     lines = []
     for block, decision, reason, seen in results:
         if decision == "counted":
             reason += " (findings: %s)" % format_findings(seen["findings"])
-        lines.append("%s: %s [%s:%d]" % (decision, reason, block["source"], block["line"]))
+        location = block["source"]
+        if block["line"] is not None:
+            location += ":%d" % block["line"]
+        lines.append("%s: %s [%s]" % (decision, reason, location))
     lines.append("review-evidence findings_total %s" % format_findings(findings_total))
     lines.append("review-evidence counted=%d rejected=%d" % (counted, rejected))
     return "\n".join(lines)
@@ -453,8 +459,17 @@ def main(argv):
     sources = [("stdin", stdin_text(), None)]
     posts = body_sources(args.bodies_json) if args.bodies_json is not None else []
     pr_ids = evidence_ids(posts) if args.evidence else set()
+    results = []
+    file_errors = []
     for path in args.evidence:
-        data = read_file(path, "--evidence", EVIDENCE_LIMIT)
+        try:
+            data = read_file(path, "--evidence", EVIDENCE_LIMIT)
+        except InputError as error:
+            reason = str(error).translate(DISPLAY_ESCAPES)
+            block = {"source": path.translate(DISPLAY_ESCAPES), "line": None}
+            file_errors.append(reason)
+            results.append((block, "rejected", reason, {}))
+            continue
         digest = hashlib.sha256(data).hexdigest()
         link_error = None
         if args.bodies_json is None:
@@ -463,7 +478,6 @@ def main(argv):
             link_error = "file sha256 %s has no matching Review-Evidence-Id in PR posts" % digest
         sources.append((path, data.decode("utf-8", "replace"), link_error))
     sources.extend((source, body, None) for source, body in posts)
-    results = []
     counted_readings = set()
     for source, text, link_error in sources:
         for block in blocks_in(text, source):
@@ -480,7 +494,9 @@ def main(argv):
                 else:
                     counted_readings.add(reading)
             results.append((block, decision, reason, seen))
-    print(report(results, args.json))
+    print(report(results, args.json, file_errors))
+    if file_errors:
+        return 2
     return 0 if counted_readings else 3
 
 
