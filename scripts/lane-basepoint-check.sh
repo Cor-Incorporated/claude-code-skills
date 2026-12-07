@@ -83,8 +83,9 @@ LANE_BASE_CONTEXT=""
 # `develop`）で、develop 起点の正当なレーン発射が全部 block され、メッセージは
 # その `main` がどこから来たのかを言わなかった。
 #
-# hook からネットワークを叩いて実体を取りに行くことはしない（遅延と fail-open の
+# リモートの既定 branch を知るためにネットワークを叩くことはしない（遅延と fail-open の
 # 経路が増える）。代わりに出所を明示して、更新コマンドを実値で出す。
+# （決めた base の branch そのものは、比べる前に fetch する。失敗したら手元の ref で判定する。）
 resolve_base() {
   local wt="$1" declaration="refs/remotes/origin/HEAD:.aidd/lane-base" object_type candidate ref
   if [ -n "${LANE_BASE:-}" ]; then
