@@ -76,6 +76,15 @@ LANE_BASE_DECLARATION_REASON=""
 LANE_BASE_CONTEXT=""
 
 # resolve_base <repo> — LANE_BASE、origin/HEAD のコミット内の宣言、origin/HEAD、従来の候補の順。
+# 決めた base の出所は LANE_BASE_ORIGIN に残し、ブロックメッセージと台帳に出す。
+#
+# 2026-09-03 実測: `refs/remotes/origin/HEAD` は **ローカルにキャッシュされた宣言**で、
+# リモートの実体と黙って乖離する。ローカルが `main` を指したまま（リモートの既定は
+# `develop`）で、develop 起点の正当なレーン発射が全部 block され、メッセージは
+# その `main` がどこから来たのかを言わなかった。
+#
+# hook からネットワークを叩いて実体を取りに行くことはしない（遅延と fail-open の
+# 経路が増える）。代わりに出所を明示して、更新コマンドを実値で出す。
 resolve_base() {
   local wt="$1" declaration="refs/remotes/origin/HEAD:.aidd/lane-base" object_type candidate ref
   if [ -n "${LANE_BASE:-}" ]; then
