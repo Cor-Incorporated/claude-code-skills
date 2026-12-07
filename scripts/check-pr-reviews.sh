@@ -1,19 +1,23 @@
 #!/bin/bash
 # check-pr-reviews.sh — Check ALL claude-review sources for a PR
 # Sources: (1) review bodies, (2) inline comments, (3) issue comments, (4) Review-Evidence v1 blocks
-# Usage: bash check-pr-reviews.sh <pr-number> [--latest-only] [--json] [--evidence <file>]...
+# Usage: bash check-pr-reviews.sh <pr-number> [--latest-only] [--json] [--evidence <file>]... [--require-evidence]
 #
 # Source 4 counts Review-Evidence v1 blocks whoever posted them; lib/review_evidence.py next to
 # this script decides which block counts. --evidence <file> adds a local file that holds blocks.
 # --json prints one JSON object on stdout and the usual lines on stderr.
-# Source 4 never changes the exit code: 1 is still MUST FIX, 2 is still a stale review.
+# Counted critical, high, and medium findings contribute to MUST FIX (exit 1).
+# A stale review takes precedence (exit 2). --require-evidence adds exit 3 for missing or incomplete evidence.
+# An --evidence flag without a file path is an input error (exit 2).
 set -euo pipefail
 
 PR_NUMBER="${1:-}"
 LATEST_ONLY=false
 JSON_OUTPUT=false
+REQUIRE_EVIDENCE=false
 EVIDENCE_FILES=()
-USAGE="Usage: check-pr-reviews.sh <pr-number> [--latest-only] [--json] [--evidence <file>]..."
+EVIDENCE_OUTPUT_FD=1
+USAGE="Usage: check-pr-reviews.sh <pr-number> [--latest-only] [--json] [--evidence <file>]... [--require-evidence]"
 
 # Parse flags
 shift || true
@@ -21,11 +25,12 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --latest-only) LATEST_ONLY=true ;;
         --json) JSON_OUTPUT=true ;;
+        --require-evidence) REQUIRE_EVIDENCE=true ;;
         --evidence)
             if [[ $# -lt 2 || -z $2 || $2 == --* ]]; then
                 echo "${USAGE}" >&2
                 echo "ERROR: --evidence needs a file path" >&2
-                exit 1
+                exit 2
             fi
             EVIDENCE_FILES+=("$2")
             shift
@@ -42,6 +47,7 @@ fi
 if $JSON_OUTPUT; then
     # --json: the document goes to the caller's stdout (fd 3) and every usual line to stderr.
     exec 3>&1 1>&2
+    EVIDENCE_OUTPUT_FD=3
 fi
 
 # Auto-detect repo from git remote
@@ -66,6 +72,9 @@ MUST_FIX=0
 SHOULD_FIX=0
 TOTAL_COMMENTS=0
 STALE_WARNING=""
+EVIDENCE_COUNTED=0
+EVIDENCE_INCOMPLETE=1
+EVIDENCE_MUST_FIX=0
 
 # Keep the legacy severity patterns, but only apply them outside evidence blocks.
 strip_review_evidence() {
@@ -268,10 +277,17 @@ if result.get("error"):
 if error:
     result["error"] = error
 
+counted = result["counted"] or 0
+findings = result.get("findings_total", {})
+blocking_findings = sum(findings.get(severity, 0) for severity in ("critical", "high", "medium"))
+# Send the summary fields to Bash before the report it will publish.
+print(counted, int(bool(error)), blocking_findings)
+
 if mode == "true":
     doc = dict(field.split("=", 1) for field in fields)
     for key in ("must_fix", "should_fix", "inline", "summaries"):
         doc[key] = int(doc[key])
+    doc["must_fix"] += blocking_findings
     for key in ("latest_only", "stale"):
         doc[key] = doc[key] == "true"
     result["incomplete"] = bool(error)
@@ -281,7 +297,7 @@ else:
     for block in result["blocks"]:
         print("  {decision}: {reason} [{source}:{line}]".format(**block))
     print("  review-evidence counted=%d rejected=%d%s" % (
-        result["counted"] or 0, result["rejected"] or 0, " incomplete=1" if error else ""))
+        counted, result["rejected"] or 0, " incomplete=1" if error else ""))
 ' "$JSON_OUTPUT" "$EVIDENCE_RESULT" "$EVIDENCE_RC" "$EVIDENCE_ERROR" \
         "pr=$PR_NUMBER" "repo=$REPO" "head=$LATEST_SHA" "head_sha=$HEAD_SHA" \
         "latest_push=$LATEST_PUSH_TIME" "latest_only=$LATEST_ONLY" "must_fix=$MUST_FIX" \
@@ -293,11 +309,12 @@ FORMAT_RC=0
 if command -v python3 >/dev/null 2>&1; then
     FORMAT_ERROR="could not format the evidence result"
     FALLBACK_EVIDENCE_ERROR="$FORMAT_ERROR"
-    if $JSON_OUTPUT; then
-        # Publish the document only if formatting succeeded.
-        FORMATTED_EVIDENCE=$(format_evidence) && printf '%s\n' "$FORMATTED_EVIDENCE" >&3 || FORMAT_RC=$?
+    if FORMATTED_EVIDENCE=$(format_evidence) &&
+        printf '%s\n' "${FORMATTED_EVIDENCE#*$'\n'}" >&"$EVIDENCE_OUTPUT_FD"; then
+        read -r EVIDENCE_COUNTED EVIDENCE_INCOMPLETE EVIDENCE_MUST_FIX <<<"${FORMATTED_EVIDENCE%%$'\n'*}"
+        MUST_FIX=$((MUST_FIX + EVIDENCE_MUST_FIX))
     else
-        format_evidence || FORMAT_RC=$?
+        FORMAT_RC=$?
     fi
     [ "$FORMAT_RC" -eq 0 ] || note_evidence_error "could not format the evidence result"
 else
@@ -328,6 +345,9 @@ fi
 echo ""
 echo "=== Summary ==="
 echo "  MUST FIX:   ${MUST_FIX}"
+if [ "$EVIDENCE_MUST_FIX" -gt 0 ]; then
+    echo "  review-evidence findings: ${EVIDENCE_MUST_FIX} added to MUST FIX"
+fi
 echo "  SHOULD FIX: ${SHOULD_FIX}"
 echo "  Inline:     ${INLINE_COUNT}"
 echo "  Summaries:  ${ISSUE_COMMENTS}"
@@ -335,20 +355,31 @@ if [ -n "$STALE_WARNING" ]; then
     echo "  WARNING:    ${STALE_WARNING}"
 fi
 
+REVIEW_EXIT=0
+echo ""
 if [ -n "$STALE_WARNING" ]; then
-    echo ""
     echo "⏳ Review still pending — wait for claude-review to post new comments."
-    exit 2
+    REVIEW_EXIT=2
 elif [ "$MUST_FIX" -gt 0 ]; then
-    echo ""
     echo "❌ MUST FIX items remain. Review is NOT LGTM."
-    exit 1
+    REVIEW_EXIT=1
 elif [ "$SHOULD_FIX" -gt 0 ]; then
-    echo ""
     echo "⚠️  SHOULD FIX items remain. Consider addressing before merge."
-    exit 0
 else
-    echo ""
     echo "✅ No blocking issues found."
-    exit 0
 fi
+
+EVIDENCE_VERDICT=""
+if [ "$EVIDENCE_COUNTED" -eq 0 ]; then
+    EVIDENCE_VERDICT="No second-reader evidence counted"
+fi
+if [ "$EVIDENCE_INCOMPLETE" -eq 1 ]; then
+    EVIDENCE_VERDICT="${EVIDENCE_VERDICT:+$EVIDENCE_VERDICT. }Second-reader evidence incomplete"
+fi
+if [ -n "$EVIDENCE_VERDICT" ]; then
+    printf '%s\n' "$EVIDENCE_VERDICT"
+    if $REQUIRE_EVIDENCE && [ "$REVIEW_EXIT" -eq 0 ]; then
+        REVIEW_EXIT=3
+    fi
+fi
+exit "$REVIEW_EXIT"

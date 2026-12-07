@@ -1274,12 +1274,11 @@ EOF
     run_check
     want_err "no PR number: usage on stderr, exit 1, names --evidence" 1 "[--evidence <file>]..."
     run_check 123 --evidence
-    want_err "--evidence without a path: usage on stderr, exit 1" 1 "--evidence needs a file path"
     want_err "S5(iii): --evidence without a path is an input error (exit 2)" 2 "--evidence needs a file path"
     run_check 123 --evidence --json
-    want_err "--evidence followed by a flag: usage on stderr, exit 1" 1 "[--evidence <file>]..."
-    want_err "--evidence followed by a flag: nothing ran" 1 "--evidence needs a file path"
-    want_err_not "--evidence followed by a flag: the PR was not read" 1 "=== PR #123"
+    want_err "--evidence followed by a flag: usage on stderr, exit 2" 2 "[--evidence <file>]..."
+    want_err "--evidence followed by a flag: nothing ran" 2 "--evidence needs a file path"
+    want_err_not "--evidence followed by a flag: the PR was not read" 2 "=== PR #123"
     want_err "S5(iii): --evidence followed by a flag is an input error (exit 2)" 2 "--evidence needs a file path"
     if [ -x /bin/bash ]; then
         FAKE_BLOCK_WHERE=reviews
