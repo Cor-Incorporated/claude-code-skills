@@ -870,9 +870,130 @@ def is_approval_text(text: str) -> bool:
     )
 
 
+# A time phrase in a delivered notification can otherwise set a write-once deadline.
+# Recognize notification envelopes by tag structure so new kinds need no allowlist.
+ENVELOPE_TAG_START_RE = re.compile(
+    r"<(/?)([A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)+)([\s>])"
+)
+# U+FFFC is neither \s nor \d, so a pattern cannot match across a removed span.
+REMOVED_SPAN = chr(0xFFFC)
+INLINE_CODE_TOKEN_RE = re.compile(r"`+|\n[ \t\r]*\n|\ufffc+")
+
+
+def _without_quoted_lines_and_fences(text: str) -> str:
+    kept: list[str] = []
+    fence = ""
+    for line in text.splitlines(keepends=True):
+        marker = FENCE_RE.match(line)
+        if fence:
+            if marker:
+                run = marker[1]
+                if (
+                    run[0] == fence[0]
+                    and len(run) >= len(fence)
+                    and not line[marker.end() :].strip()
+                ):
+                    fence = ""
+        elif line.lstrip(" \t").startswith(">"):
+            kept.append(REMOVED_SPAN + "\n")
+        elif marker:
+            fence = marker[1]
+            kept.append(REMOVED_SPAN + "\n")
+        else:
+            kept.append(line)
+    return "".join(kept)
+
+
+def _mask_inline_code(text: str) -> str:
+    """Hide matched backtick spans from the tag scan while preserving offsets."""
+    tokens = list(INLINE_CODE_TOKEN_RE.finditer(text))
+    next_end: dict[int, int] = {}
+    pairs: dict[int, int] = {}
+    for token in reversed(tokens):
+        if token[0][0] != "`":
+            next_end.clear()
+            continue
+        width = token.end() - token.start()
+        if width in next_end:
+            pairs[token.start()] = next_end[width]
+        next_end[width] = token.end()
+
+    kept: list[str] = []
+    pos = 0
+    for token in tokens:
+        start = token.start()
+        if start >= pos and start in pairs:
+            end = pairs[start]
+            kept.append(text[pos:start])
+            kept.append(REMOVED_SPAN * (end - start))
+            pos = end
+    kept.append(text[pos:])
+    return "".join(kept)
+
+
+def _envelope_spans(text: str) -> list[tuple[int, int]]:
+    """Spans of `<name-x>…</name-x>` blocks, counted per tag name (linear time).  Same-name blocks nest by depth;
+    a block still open at the end runs to the end of the text; a closing tag with nothing open extends the
+    block this name closed last (the earlier close was quoted, not real)."""
+    spans: list[tuple[int, int]] = []
+    depth: dict[str, int] = {}
+    start: dict[str, int] = {}
+    # name -> index in spans of the block that name closed most recently
+    last: dict[str, int] = {}
+    pos = 0
+    next_close = -1
+    while (m := ENVELOPE_TAG_START_RE.search(text, pos)) is not None:
+        pos = m.end()
+        if m[3] != ">":
+            # Reuse the next terminator for all candidates that precede it.
+            if next_close < pos:
+                next_close = text.find(">", pos)
+                if next_close < 0:
+                    break
+            if next_close - pos > 300:
+                continue
+            pos = next_close + 1
+        name = m.group(2).lower()
+        if not m.group(1):
+            if depth.get(name, 0) == 0:
+                start[name] = m.start()
+            depth[name] = depth.get(name, 0) + 1
+        elif depth.get(name, 0) > 0:
+            depth[name] -= 1
+            if depth[name] == 0:
+                spans.append((start[name], pos))
+                last[name] = len(spans) - 1
+        elif name in last:
+            spans[last[name]] = (spans[last[name]][0], pos)
+    spans.extend((start[n], len(text)) for n, d in depth.items() if d > 0)
+    return spans
+
+
+def user_authored_text(text: str) -> str:
+    """Remove envelope blocks, fenced code and quoted lines from the deadline input."""
+    t = _without_quoted_lines_and_fences(text or "")
+    kept: list[str] = []
+    pos = 0
+    for start, end in sorted(_envelope_spans(_mask_inline_code(t))):
+        if start < pos:  # inside, or overlapping, a block already removed
+            pos = max(pos, end)
+            continue
+        kept.append(t[pos:start])
+        kept.append(REMOVED_SPAN)
+        pos = end
+    kept.append(t[pos:])
+    return "".join(kept)
+
+
 def parse_deadline_hours(text: str) -> float | None:
-    """`6h以内` / `within 2h` / `30分以内` -> hours.  None if absent."""
-    m = DEADLINE_RE.search(text or "")
+    """`6h以内` / `within 2h` / `30分以内` -> hours.  None if absent.
+
+    Only text the user wrote counts (see user_authored_text).  Mutation `deadline.user-text-only` reads the
+    whole prompt again, notification bodies included."""
+    typed = text or ""
+    if not mutated("deadline.user-text-only"):
+        typed = user_authored_text(typed)
+    m = DEADLINE_RE.search(typed)
     if not m:
         return None
     if m.group(1):
