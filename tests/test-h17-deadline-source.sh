@@ -91,6 +91,9 @@ FENCED = "ログ:\n```\ndeadline: 30分以内\n```\nこの結果を見て。"
 QUOTED = "> 試験用の一覧は15分以内に更新されます。\n上の文を引用します。"
 LONG_FENCE = "````text\n```\n15分以内\n~~~~\n20分以内\n`````"
 OPEN_FENCE_IN_ENVELOPE = f"{TN_OPEN}\n```\n試験用の一覧は15分以内に更新されます。\n{TN_CLOSE}"
+# A closing-tag line inside a fence that closes later is quoted text: the block goes on.
+QUOTED_CLOSE_IN_FENCE = f"{TN_OPEN}\n本文の前\n```\n引用の前\n{TN_CLOSE}\n引用の続き 15分以内\n```\n本文の後\n{TN_CLOSE}"
+USER_FENCE = "```\nx = 1\n```\n"
 
 # (label, prompt, expected hours or None)
 NEGATIVE = [
@@ -114,6 +117,7 @@ NEGATIVE = [
     ("an unclosed envelope fails closed (the rest is not the user's)", UNCLOSED_ENVELOPE),
     ("an unpaired opening tag fails closed: a missed deadline is cheap, a bogus write-once one is not", UNPAIRED_OPEN_FIRST),
     ("a fence left open inside an envelope ends with it: the time phrase inside is not the user's", OPEN_FENCE_IN_ENVELOPE),
+    ("a closing-tag line inside a fence that closes later is quoted: the time phrase after it is not the user's", QUOTED_CLOSE_IN_FENCE),
 ]
 POSITIVE = [
     ("30分以内 typed by the user", "この修正を30分以内に終えて", 0.5),
@@ -171,6 +175,21 @@ POSITIVE = [
     (
         "the user's deadline after an envelope whose fence is left open survives",
         OPEN_FENCE_IN_ENVELOPE + "\n30分以内に終えてください",
+        0.5,
+    ),
+    (
+        "the user's deadline after an envelope that quotes its closing tag in a fence survives",
+        QUOTED_CLOSE_IN_FENCE + "\n30分以内に終えてください",
+        0.5,
+    ),
+    (
+        "the same, with the user's own code fence before the deadline",
+        QUOTED_CLOSE_IN_FENCE + "\n" + USER_FENCE + "30分以内に終えてください",
+        0.5,
+    ),
+    (
+        "a fence closed inside the envelope, then the user's own code fence and deadline",
+        f"{TN_OPEN}\n本文の前\n```\nコード 15分以内\n```\n{TN_CLOSE}\n" + USER_FENCE + "30分以内に終えてください",
         0.5,
     ),
 ]
@@ -291,6 +310,21 @@ check("mutation deadline.user-text-only: the sample notification sets a deadline
       got == 0.25, f"expected 0.25 under mutation, got {got}")
 got = deadline_hours("dsrc-mut-env-pos", "この修正を30分以内に終えて", ENV_MUT)
 check("mutation deadline.user-text-only: a user's deadline is unaffected (one-sided)", got == 0.5, f"got {got}")
+
+# 6. look-ahead: a closing-tag line inside an open fence ends the block only when that fence never
+#    closes later.  Mutation deadline.fence-lookahead restores "every such line ends the block".
+ENV_LA = {"AIDD_CC_MUTATE": "deadline.fence-lookahead"}
+got = deadline_hours("dsrc-la-mut-neg", QUOTED_CLOSE_IN_FENCE + "\n30分以内に終えてください", ENV_LA)
+check("mutation deadline.fence-lookahead: the quoted closing tag ends the block and its 15分以内 becomes a deadline",
+      got == 0.25, f"expected 0.25 under mutation, got {got}")
+got = deadline_hours("dsrc-la-mut-pos", OPEN_FENCE_IN_ENVELOPE + "\n30分以内に終えてください", ENV_LA)
+check("mutation deadline.fence-lookahead: a fence that never closes still ends with the block (one-sided)",
+      got == 0.5, f"got {got}")
+# Known remaining shape (missed, never false): the envelope leaves its fence open, really ends,
+# and the user then types a code fence; that fence reads as the envelope's fence closing.
+got = deadline_hours("dsrc-la-limit", OPEN_FENCE_IN_ENVELOPE + "\n" + USER_FENCE + "30分以内に終えてください")
+check("known limit: unclosed fence in the envelope + the user's own fence -> no deadline, and never the 15分以内",
+      got is None, f"got {got}")
 
 print(f"h17 deadline source: {sum(results)} passed, {len(results) - sum(results)} failed")
 sys.exit(0 if all(results) else 1)

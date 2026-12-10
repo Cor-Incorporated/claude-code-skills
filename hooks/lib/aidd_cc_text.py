@@ -940,6 +940,30 @@ def _mask_inline_code(text: str) -> str:
     return "".join(kept)
 
 
+def _later_fence_closers(lines: list[str]) -> dict[str, list[int]]:
+    """For each marker character, `out[c][i]` = the longest bare fence run of `c` on line `i` or
+    any later line (0 when none).  A fence of that character and length `n` open before line `i`
+    has a closing line at or after `i` exactly when `out[c][i] >= n`.  One backward pass: linear."""
+    out = {c: [0] * (len(lines) + 1) for c in "`~"}
+    for i in range(len(lines) - 1, -1, -1):
+        for c in out:
+            out[c][i] = out[c][i + 1]
+        m = FENCE_RE.match(lines[i])
+        if m and not lines[i][m.end() :].strip():
+            c = m[1][0]
+            out[c][i] = max(out[c][i], len(m[1]))
+    return out
+
+
+def _fence_closes_later(later: dict[str, list[int]], fence: str, i: int) -> bool:
+    """True when the open `fence` has a closing line after line `i`: then a closing-tag line inside
+    it is quoted text, not the end of the block.  Mutation `deadline.fence-lookahead` answers False
+    (every closing-tag line inside an open fence ends the block, the earlier rule)."""
+    if mutated("deadline.fence-lookahead"):
+        return False
+    return later[fence[0]][i + 1] >= len(fence)
+
+
 def _envelope_spans(hidden: str, text: str) -> tuple[list[tuple[int, int]], str]:
     """Spans of `<name-x>…</name-x>` blocks, counted per tag name (linear time), and `text` without
     its fenced code (each fenced block leaves one marker line); the offsets are into that text.
@@ -948,10 +972,10 @@ def _envelope_spans(hidden: str, text: str) -> tuple[list[tuple[int, int]], str]
     quoted, not real).  `hidden` is the same text with backtick spans masked; the tag scan reads
     no other copy.
 
-    A fence belongs to the block it opens in and ends with that block: left open inside a
-    notification it hides neither the closing tag nor what the user typed after it.  So inside an
-    open block the line that is exactly the closing tag of an open block closes it, open fence or
-    not."""
+    A fence belongs to the block it opens in and ends with that block.  Inside an open fence, the
+    line that is exactly the closing tag of an open block is quoted text when the fence closes on a
+    later line, and closes the block (and the fence) when it never does: left open inside a
+    notification, a fence hides neither the closing tag nor what the user typed after it."""
     spans: list[tuple[int, int]] = []
     depth: dict[str, int] = {}
     start: dict[str, int] = {}
@@ -986,6 +1010,7 @@ def _envelope_spans(hidden: str, text: str) -> tuple[list[tuple[int, int]], str]
     origins = [0]
     for line in lines:
         origins.append(origins[-1] + len(line))
+    later = _later_fence_closers(lines)
     # line -> offset where the scan continues after a tag whose `>` was on that later line
     resume: dict[int, int] = {}
 
@@ -1030,7 +1055,7 @@ def _envelope_spans(hidden: str, text: str) -> tuple[list[tuple[int, int]], str]
             name = bare[1].lower() if bare else ""
             if marker and _closes_fence(marker, line, fence):
                 fence = ""
-            elif depth.get(name, 0):
+            elif depth.get(name, 0) and not _fence_closes_later(later, fence, i):
                 close(name, base)  # the block ends here and its fence with it
             i += 1
         elif marker:
