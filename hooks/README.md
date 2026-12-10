@@ -146,7 +146,7 @@ No matcher. 1 hook.
 
 | Hook | Purpose |
 |---|---|
-| `aidd-cc-claude.sh` | H17: register user decisions, write-once deadlines and the declared denominator. `user_authored_text` excludes notification envelopes, fenced code and `>` quoted lines before deadline matching. Tag-like text inside quotes, fences and backtick code spans does not affect envelope matching. Decisions, revocations and the denominator read the whole prompt. |
+| `aidd-cc-claude.sh` | H17: register user decisions, write-once deadlines and the declared denominator. `user_authored_text` excludes notification envelopes, fenced code and `>` quoted lines before deadline matching. Tag-like text inside quotes, fences and backtick code spans does not affect envelope matching. A code fence belongs to the envelope it opens in and ends with that envelope, so one left open inside a notification hides neither its closing tag nor what the user typed after it. Decisions, revocations and the denominator read the whole prompt. |
 
 #### Deadline source limits（限界）
 

@@ -90,6 +90,7 @@ UNPAIRED_OPEN_FIRST = "<my-component> を直して。30分以内に終えて"
 FENCED = "ログ:\n```\ndeadline: 30分以内\n```\nこの結果を見て。"
 QUOTED = "> 試験用の一覧は15分以内に更新されます。\n上の文を引用します。"
 LONG_FENCE = "````text\n```\n15分以内\n~~~~\n20分以内\n`````"
+OPEN_FENCE_IN_ENVELOPE = f"{TN_OPEN}\n```\n試験用の一覧は15分以内に更新されます。\n{TN_CLOSE}"
 
 # (label, prompt, expected hours or None)
 NEGATIVE = [
@@ -112,6 +113,7 @@ NEGATIVE = [
     ("an attribute value that contains '<'", ATTR_LT),
     ("an unclosed envelope fails closed (the rest is not the user's)", UNCLOSED_ENVELOPE),
     ("an unpaired opening tag fails closed: a missed deadline is cheap, a bogus write-once one is not", UNPAIRED_OPEN_FIRST),
+    ("a fence left open inside an envelope ends with it: the time phrase inside is not the user's", OPEN_FENCE_IN_ENVELOPE),
 ]
 POSITIVE = [
     ("30分以内 typed by the user", "この修正を30分以内に終えて", 0.5),
@@ -166,6 +168,11 @@ POSITIVE = [
     ("closer-like text in a quote", NOTIFICATION + "\n30分以内に終えて\n> " + TN_CLOSE, 0.5),
     ("closer-like text in fenced code", NOTIFICATION + f"\n30分以内に終えて\n```\n{TN_CLOSE}\n```", 0.5),
     ("closer-like text in inline code", NOTIFICATION + f"\n30分以内に終えて。``例 ` {TN_CLOSE}``", 0.5),
+    (
+        "the user's deadline after an envelope whose fence is left open survives",
+        OPEN_FENCE_IN_ENVELOPE + "\n30分以内に終えてください",
+        0.5,
+    ),
 ]
 
 
@@ -220,6 +227,7 @@ for label, big in (
     ("100k unterminated opening tags with attributes", "<a-b " * 100000),
     ("100k nested openings, one closing", "<a-b>" * 100000 + "</a-b>"),
     ("100k alternating stray closes after an opening", "<a-b>" + "</a-b>x" * 100000),
+    ("100k lines of backtick runs, quoted lines and fenced code", "`a` `bb`\n> quoted\n```\ncode\n```\n" * 20000),
 ):
     t0 = time.perf_counter()
     T.parse_deadline_hours(big)

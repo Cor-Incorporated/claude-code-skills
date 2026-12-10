@@ -877,31 +877,40 @@ ENVELOPE_TAG_START_RE = re.compile(
 )
 # U+FFFC is neither \s nor \d, so a pattern cannot match across a removed span.
 REMOVED_SPAN = chr(0xFFFC)
-INLINE_CODE_TOKEN_RE = re.compile(r"`+|\n[ \t\r]*\n|\ufffc+")
+# A backtick run pairs with the nearest run of the same width before it.  A blank line, a removed span
+# or a fence-marker line stops that search, so a run never pairs across a fenced block.
+INLINE_CODE_TOKEN_RE = re.compile(
+    r"^[ \t]*(?:`{3,}|~{3,})|(?P<run>`+)|\n[ \t\r]*\n|\ufffc+", re.MULTILINE
+)
+# The whole line is one closing tag.
+BARE_CLOSE_RE = re.compile(
+    r"^\s*</([A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)+)(?:\s[^<>]{0,300})?>\s*$"
+)
 
 
-def _without_quoted_lines_and_fences(text: str) -> str:
-    kept: list[str] = []
-    fence = ""
-    for line in text.splitlines(keepends=True):
-        marker = FENCE_RE.match(line)
-        if fence:
-            if marker:
-                run = marker[1]
-                if (
-                    run[0] == fence[0]
-                    and len(run) >= len(fence)
-                    and not line[marker.end() :].strip()
-                ):
-                    fence = ""
-        elif line.lstrip(" \t").startswith(">"):
-            kept.append(REMOVED_SPAN + "\n")
-        elif marker:
-            fence = marker[1]
-            kept.append(REMOVED_SPAN + "\n")
-        else:
-            kept.append(line)
-    return "".join(kept)
+def _without_quoted_lines(text: str) -> str:
+    """`>` quoted lines become marker lines: their text is neither read nor a block boundary."""
+    return "".join(
+        REMOVED_SPAN + "\n" if line.lstrip(" \t").startswith(">") else line
+        for line in text.splitlines(keepends=True)
+    )
+
+
+def _closes_fence(marker: re.Match, line: str, fence: str) -> bool:
+    """CommonMark: the same marker character, at least as long, nothing else on the line."""
+    run = marker[1]
+    return (
+        run[0] == fence[0]
+        and len(run) >= len(fence)
+        and not line[marker.end() :].strip()
+    )
+
+
+def _tag_end(hidden: str, end: int) -> int:
+    """Index just past the `>` that ends a tag whose name ends at `end`, or -1 when the next `>` is
+    more than 300 chars away (that much text before a `>` is not an attribute list)."""
+    stop = hidden.find(">", end, end + 301)
+    return stop + 1 if stop >= 0 else -1
 
 
 def _mask_inline_code(text: str) -> str:
@@ -910,7 +919,7 @@ def _mask_inline_code(text: str) -> str:
     next_end: dict[int, int] = {}
     pairs: dict[int, int] = {}
     for token in reversed(tokens):
-        if token[0][0] != "`":
+        if token.lastgroup != "run":
             next_end.clear()
             continue
         width = token.end() - token.start()
@@ -931,50 +940,118 @@ def _mask_inline_code(text: str) -> str:
     return "".join(kept)
 
 
-def _envelope_spans(text: str) -> list[tuple[int, int]]:
-    """Spans of `<name-x>…</name-x>` blocks, counted per tag name (linear time).  Same-name blocks nest by depth;
-    a block still open at the end runs to the end of the text; a closing tag with nothing open extends the
-    block this name closed last (the earlier close was quoted, not real)."""
+def _envelope_spans(hidden: str, text: str) -> tuple[list[tuple[int, int]], str]:
+    """Spans of `<name-x>…</name-x>` blocks, counted per tag name (linear time), and `text` without
+    its fenced code (each fenced block leaves one marker line); the offsets are into that text.
+    Same-name blocks nest by depth; a block still open at the end runs to the end of the text; a
+    closing tag with nothing open extends the block this name closed last (the earlier close was
+    quoted, not real).  `hidden` is the same text with backtick spans masked; the tag scan reads
+    no other copy.
+
+    A fence belongs to the block it opens in and ends with that block: left open inside a
+    notification it hides neither the closing tag nor what the user typed after it.  So inside an
+    open block the line that is exactly the closing tag of an open block closes it, open fence or
+    not."""
     spans: list[tuple[int, int]] = []
     depth: dict[str, int] = {}
     start: dict[str, int] = {}
     # name -> index in spans of the block that name closed most recently
     last: dict[str, int] = {}
-    pos = 0
-    next_close = -1
-    while (m := ENVELOPE_TAG_START_RE.search(text, pos)) is not None:
-        pos = m.end()
-        if m[3] != ">":
-            # Reuse the next terminator for all candidates that precede it.
-            if next_close < pos:
-                next_close = text.find(">", pos)
-                if next_close < 0:
-                    break
-            if next_close - pos > 300:
-                continue
-            pos = next_close + 1
-        name = m.group(2).lower()
-        if not m.group(1):
-            if depth.get(name, 0) == 0:
-                start[name] = m.start()
-            depth[name] = depth.get(name, 0) + 1
-        elif depth.get(name, 0) > 0:
-            depth[name] -= 1
-            if depth[name] == 0:
-                spans.append((start[name], pos))
-                last[name] = len(spans) - 1
-        elif name in last:
-            spans[last[name]] = (spans[last[name]][0], pos)
-    spans.extend((start[n], len(text)) for n, d in depth.items() if d > 0)
-    return spans
+    kept: list[str] = []
+    size = 0  # chars kept so far = where the next line starts in the text being built
+    fence = ""
+    opened = 0
+
+    def keep(piece: str) -> None:
+        nonlocal size
+        kept.append(piece)
+        size += len(piece)
+
+    def close(name: str, at: int) -> None:
+        """The block of that name ends here, or with none open the block this name closed last
+        grows to here."""
+        nonlocal opened, fence
+        if not depth.get(name, 0):
+            if name in last:
+                spans[last[name]] = (spans[last[name]][0], at)
+            return
+        depth[name] -= 1
+        opened -= 1
+        fence = ""  # a fence never outlives the block it opened in
+        if depth[name] == 0:
+            spans.append((start[name], at))
+            last[name] = len(spans) - 1
+
+    lines = text.splitlines(keepends=True)
+    origins = [0]
+    for line in lines:
+        origins.append(origins[-1] + len(line))
+    # line -> offset where the scan continues after a tag whose `>` was on that later line
+    resume: dict[int, int] = {}
+
+    def read_tags(i: int, at: int, base: int) -> int:
+        """Read the tags of line `i` from offset `at` on (`base` = where the line starts in the text
+        being built) and return the next line to scan: a later one when a tag's `>` was on it."""
+        nonlocal opened
+        origin, pos, end = origins[i], origins[i] + at, origins[i + 1]
+        while (m := ENVELOPE_TAG_START_RE.search(hidden, pos, end)) is not None:
+            pos, name, closing = m.end(), m.group(2).lower(), bool(m.group(1))
+            j = i  # the line the tag ends on
+            after = pos  # the offset just past its `>`
+            if m[3] != ">":
+                after = _tag_end(hidden, pos)
+                if after < 0:
+                    continue
+                while origins[j + 1] < after:
+                    j += 1
+                if j > i and closing and not depth.get(name, 0) and name not in last:
+                    continue  # a stray closing tag: the text before its `>` is plain text
+            if closing:
+                # the lines before line j are part of the tag and are not kept
+                close(name, base + after - origins[j] + (end - origin if j > i else 0))
+            else:
+                if not depth.get(name, 0):
+                    start[name] = base + m.start() - origin
+                depth[name] = depth.get(name, 0) + 1
+                opened += 1
+            if j > i:
+                resume[j] = after - origins[j]
+                return j
+            pos = after
+        return i + 1
+
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        at, base = resume.pop(i, 0), size
+        marker = None if at else FENCE_RE.match(line)
+        if fence:
+            bare = BARE_CLOSE_RE.match(line) if opened else None
+            name = bare[1].lower() if bare else ""
+            if marker and _closes_fence(marker, line, fence):
+                fence = ""
+            elif depth.get(name, 0):
+                close(name, base)  # the block ends here and its fence with it
+            i += 1
+        elif marker:
+            fence = marker[1]
+            keep(REMOVED_SPAN + "\n")
+            i += 1
+        else:
+            keep(line)
+            i = read_tags(i, at, base)
+    typed = "".join(kept)
+    spans.extend((start[n], size) for n, d in depth.items() if d > 0)
+    return spans, typed
 
 
 def user_authored_text(text: str) -> str:
     """Remove envelope blocks, fenced code and quoted lines from the deadline input."""
-    t = _without_quoted_lines_and_fences(text or "")
+    t = _without_quoted_lines(text or "")
+    spans, t = _envelope_spans(_mask_inline_code(t), t)
     kept: list[str] = []
     pos = 0
-    for start, end in sorted(_envelope_spans(_mask_inline_code(t))):
+    for start, end in sorted(spans):
         if start < pos:  # inside, or overlapping, a block already removed
             pos = max(pos, end)
             continue
