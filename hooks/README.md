@@ -152,6 +152,7 @@ No matcher. 1 hook.
 
 - HTML-escaped envelopes are outside the tag-based detection rule.
 - Bracketed headings alone do not identify a notification envelope.
+- A line holding only the closing tag of an open envelope ends that envelope even inside a code fence, so the rest of that fence is read as typed text.
 
 ### Stop
 
