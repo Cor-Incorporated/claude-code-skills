@@ -1663,40 +1663,56 @@ for tool, (row, launch, value) in PAIRS.items():
     got = mod.READ_ONLY_FOR_TOOL.get(tool)
     if got is not None and got != value:
         problems.append(f"{tool}: code Read-Only {got!r} != pair table {value!r}")
-# Only the official reader table counts: the one line that is exactly its header, then its rows
-# up to the first line that is not a table row. An example table elsewhere in the file is not read.
-HEADERS = {
-    "ADR-008": "| Tool | Launch method | Eligibility | Version | Observed result |",
-    "rules": "| ツール | 起こし方 | 可否 |",
+# The official reader table is the block between the two marker lines, and nothing else in the file.
+# Every line in it is compared with a line built from PAIRS: the header, the separator, then one row per
+# counted tool and one per ineligible tool, in that order, each in the canonical `| a | b | c |` form.
+BEGIN = "<!-- reader-table:begin (tests/test-review-evidence.sh compares every line up to the end marker) -->"
+END = "<!-- reader-table:end -->"
+INELIGIBLE = [("Cursor", "`cursor-agent -p --mode plan` / `cursor-agent -p --mode ask`")]
+LAYOUT = {
+    # name: (header, column count, eligible word, ineligible word)
+    "ADR-008": ("| Tool | Launch method | Eligibility | Version | Observed result |", 5, "Eligible", "Ineligible"),
+    "rules": ("| ツール | 起こし方 | 可否 |", 3, "可", "不可"),
 }
+expected_rows = [(row, launch, True) for row, launch, _ in PAIRS.values()] + [(r, l, False) for r, l in INELIGIBLE]
 for name, path in (("ADR-008", adr_path), ("rules", rules_path)):
+    header, ncols, yes, no = LAYOUT[name]
     lines = open(path, encoding="utf-8").read().splitlines()
-    if lines.count(HEADERS[name]) != 1:
-        problems.append(f"{name}: expected one reader table header, found {lines.count(HEADERS[name])}")
+    nb, ne = lines.count(BEGIN), lines.count(END)
+    if nb != 1 or ne != 1 or lines.index(BEGIN) > lines.index(END):
+        problems.append(f"{name}: reader-table markers begin={nb} end={ne} (expected one each, begin first)")
         continue
-    launches = {}
-    for ln in lines[lines.index(HEADERS[name]) + 2:]:
-        if not ln.startswith("|"):
-            break
-        c = [x.strip() for x in ln.strip()[1:-1].split("|")]
-        launches.setdefault(c[0], []).append(c[1] if len(c) > 1 else "")
-    for tool, (row, launch, value) in PAIRS.items():
-        got = launches.get(row, [])
-        if len(got) != 1:
-            problems.append(f"{tool}: {name} has {len(got)} rows for {row!r} in the reader table, expected 1")
-        elif got[0] != launch:
-            problems.append(f"{tool}: {name} launch {got[0]!r} != pair table {launch!r}")
-for name, path, eligible in ((("ADR-008"), adr_path, "| Eligible |"), ("rules", rules_path, "| 可 |")):
-    text = open(path, encoding="utf-8").read()
-    rows = [ln for ln in text.splitlines() if ln.startswith("|") and (ln.rstrip().endswith(eligible) or eligible + " " in ln)]
+    body = lines[lines.index(BEGIN) + 1 : lines.index(END)]
+    separator = "| " + " | ".join(["---"] * ncols) + " |"
+    want = [header, separator] + [None] * len(expected_rows)
+    if len(body) != len(want):
+        problems.append(f"{name}: reader table has {len(body)} lines, expected {len(want)} (header, separator, {len(expected_rows)} rows)")
+    for k, line in enumerate(body[: len(want)]):
+        if k < 2:
+            if line != want[k]:
+                problems.append(f"{name}: reader table line {k + 1} {line!r} != expected {want[k]!r}")
+            continue
+        row, launch, eligible = expected_rows[k - 2]
+        cells = [c.strip() for c in line[1:-1].split("|")] if line.startswith("| ") and line.endswith(" |") else []
+        canonical = "| " + " | ".join(cells) + " |"
+        if len(cells) != ncols or line != canonical:
+            problems.append(f"{name}: reader table line {k + 1} is not a {ncols}-cell row in canonical form: {line!r}")
+            continue
+        got = (cells[0], cells[1], cells[2])
+        exp = (row, launch, yes if eligible else no)
+        if got != exp:
+            problems.append(f"{name}: reader table row {k - 1} {got!r} != expected {exp!r}")
+    for key in ("Reviewer-Tool", "Read-Only"):
+        n = sum(1 for ln in lines if ln.startswith(key + ": "))
+        if n != 1:
+            problems.append(f"{name}: {n} lines start with {key + ': '!r}, expected 1 (the evidence template)")
+    text = "\n".join(lines)
     tools = template(text, "Reviewer-Tool")
     values = template(text, "Read-Only")
     if tools != code_tools:
         problems.append(f"{name} Reviewer-Tool {sorted(tools)} != code {sorted(code_tools)}")
     if values != code_values:
         problems.append(f"{name} Read-Only {sorted(values)} != code {sorted(code_values)}")
-    if len(rows) != len(code_tools):
-        problems.append(f"{name} eligible rows {len(rows)} != code tools {len(code_tools)} ({sorted(code_tools)})")
 for p in problems:
     print(p)
 sys.exit(1 if problems else 0)
@@ -1731,20 +1747,32 @@ TO_PLAN='s/^| Grok | `grok -p --sandbox read-only` |/| Grok | `grok -p --permiss
 mutate "ADR-008 to plan" "$ADR" "$SB/link/adr-plan.md" "$TO_PLAN"
 mutate "rules to plan" "$RULES" "$SB/link/rules-plan.md" "$TO_PLAN"
 mutate "code value to plan" "$CODE" "$SB/link/code-plan.py" 's/"grok": "grok-sandbox=read-only",/"grok": "grok-permission=plan",/'
-for mutant in "both documents:$CODE:$SB/link/adr-plan.md:$SB/link/rules-plan.md:launch" \
-    "ADR-008 only:$CODE:$SB/link/adr-plan.md:$RULES:launch" "code only:$SB/link/code-plan.py:$ADR:$RULES:Read-Only"; do
-    IFS=: read -r label c a r want <<<"$mutant"
-    if out=$(link_check "$c" "$a" "$r" 2>&1); then
-        bad "plan mutant ($label) stays green" "$c $a $r"
-    elif grep -q "grok: .*$want.*plan.*!= pair table" <<<"$out" \
-        && { [ "$label" != "both documents" ] \
-            || { grep -q "grok: ADR-008 launch .*plan" <<<"$out" && grep -q "grok: rules launch .*plan" <<<"$out"; }; }; then
-        ok "plan mutant ($label) goes red with both values: $(flat "$out")"
-    else
-        bad "plan mutant ($label) failed for an unexpected reason" "$(flat "$out")"
+# expect_red <label> <pattern...> -- <code> <adr> <rules>: the mutant must fail and name every pattern.
+expect_red() {
+    local label=$1; shift
+    local patterns=()
+    while [ "$1" != "--" ]; do patterns+=("$1"); shift; done
+    shift
+    local out
+    if out=$(link_check "$1" "$2" "$3" 2>&1); then
+        bad "$label stays green" "$1 $2 $3"
+        return
     fi
-done
-# 読み手の入力 1: 正式の表を plan にし、その前に元の Grok の行を持つ例の表を置く。例の行を拾って通ってはいけない。
+    local p
+    for p in "${patterns[@]}"; do
+        if ! grep -q -- "$p" <<<"$out"; then
+            bad "$label failed without naming $p" "$(flat "$out")"
+            return
+        fi
+    done
+    ok "$label goes red: $(flat "$out")"
+}
+ROW_PLAN="reader table row 4 ('Grok', '\`grok -p --permission-mode plan\`'"
+expect_red "plan mutant (both documents)" "ADR-008: $ROW_PLAN" "rules: $ROW_PLAN" -- "$CODE" "$SB/link/adr-plan.md" "$SB/link/rules-plan.md"
+expect_red "plan mutant (ADR-008 only)" "ADR-008: $ROW_PLAN" -- "$CODE" "$SB/link/adr-plan.md" "$RULES"
+expect_red "plan mutant (code only)" "grok: code Read-Only 'grok-permission=plan' != pair table 'grok-sandbox=read-only'" \
+    -- "$SB/link/code-plan.py" "$ADR" "$RULES"
+# 読み手の入力（2 回目）: 正式の表を plan にし、その前に元の Grok の行を持つ例の表を置く。例の行を拾って通ってはいけない。
 for doc in ADR RULES; do
     src=$([ "$doc" = ADR ] && echo "$SB/link/adr-plan.md" || echo "$SB/link/rules-plan.md")
     {
@@ -1754,14 +1782,53 @@ for doc in ADR RULES; do
         cat "$src"
     } >"$SB/link/$doc-decoy.md"
 done
-if out=$(link_check "$CODE" "$SB/link/ADR-decoy.md" "$SB/link/RULES-decoy.md" 2>&1); then
-    bad "decoy example row before the plan tables stays green" "$(flat "$out")"
-elif grep -q "grok: ADR-008 launch .*plan" <<<"$out" && grep -q "grok: rules launch .*plan" <<<"$out"; then
-    ok "decoy example row is not read; both plan tables go red: $(flat "$out")"
-else
-    bad "decoy mutant failed for an unexpected reason" "$(flat "$out")"
-fi
-# 読み手の入力 2: rules の行の頭が「| Grok  |」（空き 2 つ）だと、plan への置き換えは当たらない。黙って通らず、当たらなかった事で落ちる。
+expect_red "decoy example row before the plan tables" "ADR-008: $ROW_PLAN" "rules: $ROW_PLAN" \
+    -- "$CODE" "$SB/link/ADR-decoy.md" "$SB/link/RULES-decoy.md"
+# 読み手の入力（3 回目の 4 つ）: 文書を少し変えて、正式の表を取り違えさせる形。どれも印の中の比べで落ちる。
+# fixture <kind> <src> <dst>: one exact edit per kind; exits non-zero when the edit does not apply.
+fixture() {
+    python3 -I - "$@" <<'FIX'
+import sys
+kind, src, dst = sys.argv[1:4]
+text = open(src, encoding="utf-8").read()
+HEADER = "| ツール | 起こし方 | 可否 |"
+GROK = "| Grok | `grok -p --sandbox read-only` | 可 |"
+CURSOR = "| Cursor | `cursor-agent -p --mode plan` / `cursor-agent -p --mode ask` | 不可 |"
+def once(t, a, b):
+    if t.count(a) != 1:
+        sys.exit(f"fixture {kind}: {a!r} found {t.count(a)} times")
+    return t.replace(a, b)
+if kind == "header-2sp":
+    # the original header, separator and four counted rows, with `x` as the verdict (the reader's exact input)
+    rows = text[text.index(HEADER):text.index(CURSOR)].rstrip("\n").split("\n")
+    original = "\n".join(rows[:2] + [r.replace(" | 可 |", " | x |") for r in rows[2:]])
+    text = once(text, GROK, "| Grok | `grok -p --permission-mode plan` | 可 |")
+    text = once(text, HEADER, "| ツール  | 起こし方 | 可否 |")
+    text += "\n```text\n" + original + "\n```\n"
+elif kind == "row-no-pipe":
+    text = once(text, CURSOR, CURSOR + "\nGrok | `grok -p --permission-mode plan` | 可 |")
+elif kind == "separator":
+    text = once(text, HEADER + "\n| --- | --- | --- |", HEADER + "\n| x | x | x |")
+elif kind == "verdict-elsewhere":
+    text = once(text, GROK, "| Grok | `grok -p --sandbox read-only` | 不可 |")
+    text += "\n| 項目 | 内容 | 可否 |\n| --- | --- | --- |\n| 注記 | x | 可 |\n"
+else:
+    sys.exit(f"unknown fixture {kind}")
+open(dst, "w", encoding="utf-8").write(text)
+FIX
+}
+for kind in header-2sp row-no-pipe separator verdict-elsewhere; do
+    fixture "$kind" "$RULES" "$SB/link/rules-$kind.md" || bad "fixture $kind did not apply" "$RULES"
+done
+expect_red "reader input: header with two spaces, original table in a code block" \
+    "rules: reader table line 1 '| ツール  | 起こし方 | 可否 |'" -- "$CODE" "$ADR" "$SB/link/rules-header-2sp.md"
+expect_red "reader input: a row without the leading pipe after Cursor" \
+    "rules: reader table has 8 lines, expected 7" -- "$CODE" "$ADR" "$SB/link/rules-row-no-pipe.md"
+expect_red "reader input: separator row of x" \
+    "rules: reader table line 2 '| x | x | x |'" -- "$CODE" "$ADR" "$SB/link/rules-separator.md"
+expect_red "reader input: Grok ineligible, an eligible note in another table" \
+    "rules: reader table row 4 ('Grok', '\`grok -p --sandbox read-only\`', '不可')" -- "$CODE" "$ADR" "$SB/link/rules-verdict-elsewhere.md"
+# 読み手の入力（2 回目）: rules の行の頭が「| Grok  |」（空き 2 つ）だと、plan への置き換えは当たらない。黙って通らず、当たらなかった事で落ちる。
 sed 's/^| Grok |/| Grok  |/' "$RULES" >"$SB/link/rules-2sp.md"
 FAIL_BEFORE=$FAIL
 mutate "rules (two spaces) to plan" "$SB/link/rules-2sp.md" "$SB/link/rules-2sp-plan.md" "$TO_PLAN" >/dev/null

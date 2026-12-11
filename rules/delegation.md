@@ -122,6 +122,7 @@ trailer が無い、値が不正、または複数値が競合する commit は 
 
 人が書いた変更はどの model でも読める。`Author-Model: unknown` の記録は数えない。author model が ADR-008 の vendor 表に無い場合は、vendor が分かるまで数えない。model 名は provider 接頭辞（`/` の前）を外し、大文字小文字を区別せずに照合する。
 
+<!-- reader-table:begin (tests/test-review-evidence.sh compares every line up to the end marker) -->
 | ツール | 起こし方 | 可否 |
 | --- | --- | --- |
 | Codex CLI | `codex exec -s read-only` | 可 |
@@ -129,6 +130,7 @@ trailer が無い、値が不正、または複数値が競合する commit は 
 | Claude Code | Subagent with only `Read`, `Grep`, `Glob` | 可 |
 | Grok | `grok -p --sandbox read-only` | 可 |
 | Cursor | `cursor-agent -p --mode plan` / `cursor-agent -p --mode ask` | 不可 |
+<!-- reader-table:end -->
 
 表で「可」の起こし方だけを数える。Grok は `~/.grok`・`/tmp`・`/var/tmp` の外の folder から起こす（その 3 つの中では書ける。2026-12-11 に `--always-approve` の有無の両方で実測）。書き手が試験を流し、差分範囲・コマンド・生出力を読み手の prompt に載せる。その証跡で確かめられない主張は、書き手が測るべき質問として返す。`Findings` の件数には、証跡で確かめられる finding だけを数える。読み手への prompt は「答えの最後は `Status: unverified`。何も保存・配布していない」で終える。
 
