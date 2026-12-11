@@ -1647,7 +1647,32 @@ def template(text, key):
     return {v.strip() for v in m.group(1).split("|")} if m else set()
 
 
+# One place for each counted tool: the table name, the launch command both documents must show,
+# and the Read-Only value the code accepts. Both documents and the code are compared with it.
+PAIRS = {
+    "codex": ("Codex CLI", "`codex exec -s read-only`", "codex-sandbox=read-only"),
+    "opencode": ("OpenCode 2.x", "`opencode2 run --agent review`", "opencode-agent=review"),
+    "claude-code": ("Claude Code", "Subagent with only `Read`, `Grep`, `Glob`", "claude-tools=Read,Grep,Glob"),
+    "grok": ("Grok", "`grok -p --sandbox read-only`", "grok-sandbox=read-only"),
+}
+
 problems = []
+if set(PAIRS) != code_tools:
+    problems.append(f"pair table tools {sorted(PAIRS)} != code {sorted(code_tools)}")
+for tool, (row, launch, value) in PAIRS.items():
+    got = mod.READ_ONLY_FOR_TOOL.get(tool)
+    if got is not None and got != value:
+        problems.append(f"{tool}: code Read-Only {got!r} != pair table {value!r}")
+for name, path in (("ADR-008", adr_path), ("rules", rules_path)):
+    cells = {}
+    for ln in open(path, encoding="utf-8").read().splitlines():
+        if ln.startswith("| ") and ln.rstrip().endswith("|"):
+            c = [x.strip() for x in ln.strip()[1:-1].split("|")]
+            if len(c) >= 3:
+                cells.setdefault(c[0], c[1])
+    for tool, (row, launch, value) in PAIRS.items():
+        if cells.get(row) != launch:
+            problems.append(f"{tool}: {name} launch {cells.get(row)!r} != pair table {launch!r}")
 for name, path, eligible in ((("ADR-008"), adr_path, "| Eligible |"), ("rules", rules_path, "| 可 |")):
     text = open(path, encoding="utf-8").read()
     rows = [ln for ln in text.splitlines() if ln.startswith("|") and (ln.rstrip().endswith(eligible) or eligible + " " in ln)]
@@ -1677,6 +1702,23 @@ mkdir -p "$SB/link"
 grep -v '"grok": "grok-sandbox=read-only",' "$CODE" >"$SB/link/code.py"
 grep -v '^| Grok |' "$ADR" >"$SB/link/adr.md"
 sed 's/ | grok$//; s/ | grok-sandbox=read-only>$/>/' "$RULES" >"$SB/link/rules.md"
+# 起こし方と値の組の変異: 2 文書とも plan に、ADR だけ plan に、code の値だけ plan の値に。
+# shellcheck disable=SC2016  # the backticks are literal Markdown in the table cell
+sed 's/^| Grok | `grok -p --sandbox read-only` |/| Grok | `grok -p --permission-mode plan` |/' "$ADR" >"$SB/link/adr-plan.md"
+# shellcheck disable=SC2016  # the backticks are literal Markdown in the table cell
+sed 's/^| Grok | `grok -p --sandbox read-only` |/| Grok | `grok -p --permission-mode plan` |/' "$RULES" >"$SB/link/rules-plan.md"
+sed 's/"grok": "grok-sandbox=read-only",/"grok": "grok-permission=plan",/' "$CODE" >"$SB/link/code-plan.py"
+for mutant in "both documents:$CODE:$SB/link/adr-plan.md:$SB/link/rules-plan.md:launch" \
+    "ADR-008 only:$CODE:$SB/link/adr-plan.md:$RULES:launch" "code only:$SB/link/code-plan.py:$ADR:$RULES:Read-Only"; do
+    IFS=: read -r label c a r want <<<"$mutant"
+    if out=$(link_check "$c" "$a" "$r" 2>&1); then
+        bad "plan mutant ($label) stays green" "$c $a $r"
+    elif grep -q "grok: .*$want.*plan.*!= pair table" <<<"$out"; then
+        ok "plan mutant ($label) goes red with both values: $(flat "$out")"
+    else
+        bad "plan mutant ($label) failed for an unexpected reason" "$(flat "$out")"
+    fi
+done
 for mutant in "code:$SB/link/code.py:$ADR:$RULES" "ADR-008:$CODE:$SB/link/adr.md:$RULES" "rules:$CODE:$ADR:$SB/link/rules.md"; do
     IFS=: read -r label c a r <<<"$mutant"
     if out=$(link_check "$c" "$a" "$r" 2>&1); then

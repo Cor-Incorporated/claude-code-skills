@@ -130,7 +130,7 @@ trailer が無い、値が不正、または複数値が競合する commit は 
 | Grok | `grok -p --sandbox read-only` | 可 |
 | Cursor | `cursor-agent -p --mode plan` / `cursor-agent -p --mode ask` | 不可 |
 
-表で「可」の起こし方だけを数える。Grok は `~/.grok`・`/tmp` の外の folder から起こす（その 2 つの中では書ける）。書き手が試験を流し、差分範囲・コマンド・生出力を読み手の prompt に載せる。その証跡で確かめられない主張は、書き手が測るべき質問として返す。`Findings` の件数には、証跡で確かめられる finding だけを数える。読み手への prompt は「答えの最後は `Status: unverified`。何も保存・配布していない」で終える。
+表で「可」の起こし方だけを数える。Grok は `~/.grok`・`/tmp`・`/var/tmp` の外の folder から起こす（その 3 つの中では書ける。2026-12-11 に `--always-approve` の有無の両方で実測）。書き手が試験を流し、差分範囲・コマンド・生出力を読み手の prompt に載せる。その証跡で確かめられない主張は、書き手が測るべき質問として返す。`Findings` の件数には、証跡で確かめられる finding だけを数える。読み手への prompt は「答えの最後は `Status: unverified`。何も保存・配布していない」で終える。
 
 ローカルの証跡 file には必須の 8 行を 1 つの塊として記録する。同じ vendor に切り替えた場合だけ 9 行目を加える。
 
