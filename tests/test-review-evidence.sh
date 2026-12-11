@@ -1663,16 +1663,29 @@ for tool, (row, launch, value) in PAIRS.items():
     got = mod.READ_ONLY_FOR_TOOL.get(tool)
     if got is not None and got != value:
         problems.append(f"{tool}: code Read-Only {got!r} != pair table {value!r}")
+# Only the official reader table counts: the one line that is exactly its header, then its rows
+# up to the first line that is not a table row. An example table elsewhere in the file is not read.
+HEADERS = {
+    "ADR-008": "| Tool | Launch method | Eligibility | Version | Observed result |",
+    "rules": "| ツール | 起こし方 | 可否 |",
+}
 for name, path in (("ADR-008", adr_path), ("rules", rules_path)):
-    cells = {}
-    for ln in open(path, encoding="utf-8").read().splitlines():
-        if ln.startswith("| ") and ln.rstrip().endswith("|"):
-            c = [x.strip() for x in ln.strip()[1:-1].split("|")]
-            if len(c) >= 3:
-                cells.setdefault(c[0], c[1])
+    lines = open(path, encoding="utf-8").read().splitlines()
+    if lines.count(HEADERS[name]) != 1:
+        problems.append(f"{name}: expected one reader table header, found {lines.count(HEADERS[name])}")
+        continue
+    launches = {}
+    for ln in lines[lines.index(HEADERS[name]) + 2:]:
+        if not ln.startswith("|"):
+            break
+        c = [x.strip() for x in ln.strip()[1:-1].split("|")]
+        launches.setdefault(c[0], []).append(c[1] if len(c) > 1 else "")
     for tool, (row, launch, value) in PAIRS.items():
-        if cells.get(row) != launch:
-            problems.append(f"{tool}: {name} launch {cells.get(row)!r} != pair table {launch!r}")
+        got = launches.get(row, [])
+        if len(got) != 1:
+            problems.append(f"{tool}: {name} has {len(got)} rows for {row!r} in the reader table, expected 1")
+        elif got[0] != launch:
+            problems.append(f"{tool}: {name} launch {got[0]!r} != pair table {launch!r}")
 for name, path, eligible in ((("ADR-008"), adr_path, "| Eligible |"), ("rules", rules_path, "| 可 |")):
     text = open(path, encoding="utf-8").read()
     rows = [ln for ln in text.splitlines() if ln.startswith("|") and (ln.rstrip().endswith(eligible) or eligible + " " in ln)]
@@ -1702,23 +1715,62 @@ mkdir -p "$SB/link"
 grep -v '"grok": "grok-sandbox=read-only",' "$CODE" >"$SB/link/code.py"
 grep -v '^| Grok |' "$ADR" >"$SB/link/adr.md"
 sed 's/ | grok$//; s/ | grok-sandbox=read-only>$/>/' "$RULES" >"$SB/link/rules.md"
+# mutate <label> <src> <dst> <sed script>: write the mutant and fail loudly when the sed changed nothing
+# (a mutant that silently equals the source would let a one-sided check pass for the wrong reason).
+mutate() {
+    sed "$4" "$2" >"$3"
+    if cmp -s "$2" "$3"; then
+        bad "mutation did not apply: $1" "sed '$4' left $2 unchanged"
+        return 1
+    fi
+    return 0
+}
 # 起こし方と値の組の変異: 2 文書とも plan に、ADR だけ plan に、code の値だけ plan の値に。
 # shellcheck disable=SC2016  # the backticks are literal Markdown in the table cell
-sed 's/^| Grok | `grok -p --sandbox read-only` |/| Grok | `grok -p --permission-mode plan` |/' "$ADR" >"$SB/link/adr-plan.md"
-# shellcheck disable=SC2016  # the backticks are literal Markdown in the table cell
-sed 's/^| Grok | `grok -p --sandbox read-only` |/| Grok | `grok -p --permission-mode plan` |/' "$RULES" >"$SB/link/rules-plan.md"
-sed 's/"grok": "grok-sandbox=read-only",/"grok": "grok-permission=plan",/' "$CODE" >"$SB/link/code-plan.py"
+TO_PLAN='s/^| Grok | `grok -p --sandbox read-only` |/| Grok | `grok -p --permission-mode plan` |/'
+mutate "ADR-008 to plan" "$ADR" "$SB/link/adr-plan.md" "$TO_PLAN"
+mutate "rules to plan" "$RULES" "$SB/link/rules-plan.md" "$TO_PLAN"
+mutate "code value to plan" "$CODE" "$SB/link/code-plan.py" 's/"grok": "grok-sandbox=read-only",/"grok": "grok-permission=plan",/'
 for mutant in "both documents:$CODE:$SB/link/adr-plan.md:$SB/link/rules-plan.md:launch" \
     "ADR-008 only:$CODE:$SB/link/adr-plan.md:$RULES:launch" "code only:$SB/link/code-plan.py:$ADR:$RULES:Read-Only"; do
     IFS=: read -r label c a r want <<<"$mutant"
     if out=$(link_check "$c" "$a" "$r" 2>&1); then
         bad "plan mutant ($label) stays green" "$c $a $r"
-    elif grep -q "grok: .*$want.*plan.*!= pair table" <<<"$out"; then
+    elif grep -q "grok: .*$want.*plan.*!= pair table" <<<"$out" \
+        && { [ "$label" != "both documents" ] \
+            || { grep -q "grok: ADR-008 launch .*plan" <<<"$out" && grep -q "grok: rules launch .*plan" <<<"$out"; }; }; then
         ok "plan mutant ($label) goes red with both values: $(flat "$out")"
     else
         bad "plan mutant ($label) failed for an unexpected reason" "$(flat "$out")"
     fi
 done
+# 読み手の入力 1: 正式の表を plan にし、その前に元の Grok の行を持つ例の表を置く。例の行を拾って通ってはいけない。
+for doc in ADR RULES; do
+    src=$([ "$doc" = ADR ] && echo "$SB/link/adr-plan.md" || echo "$SB/link/rules-plan.md")
+    {
+        printf '例の表（正式の表ではない）:\n\n| Example | Launch | x |\n| --- | --- | --- |\n'
+        # shellcheck disable=SC2016  # literal Markdown backticks
+        printf '| Grok | `grok -p --sandbox read-only` | x |\n\n'
+        cat "$src"
+    } >"$SB/link/$doc-decoy.md"
+done
+if out=$(link_check "$CODE" "$SB/link/ADR-decoy.md" "$SB/link/RULES-decoy.md" 2>&1); then
+    bad "decoy example row before the plan tables stays green" "$(flat "$out")"
+elif grep -q "grok: ADR-008 launch .*plan" <<<"$out" && grep -q "grok: rules launch .*plan" <<<"$out"; then
+    ok "decoy example row is not read; both plan tables go red: $(flat "$out")"
+else
+    bad "decoy mutant failed for an unexpected reason" "$(flat "$out")"
+fi
+# 読み手の入力 2: rules の行の頭が「| Grok  |」（空き 2 つ）だと、plan への置き換えは当たらない。黙って通らず、当たらなかった事で落ちる。
+sed 's/^| Grok |/| Grok  |/' "$RULES" >"$SB/link/rules-2sp.md"
+FAIL_BEFORE=$FAIL
+mutate "rules (two spaces) to plan" "$SB/link/rules-2sp.md" "$SB/link/rules-2sp-plan.md" "$TO_PLAN" >/dev/null
+if [ "$FAIL" -eq $((FAIL_BEFORE + 1)) ]; then
+    FAIL=$FAIL_BEFORE
+    ok "a mutation that does not apply (two spaces after Grok) is reported, not passed"
+else
+    bad "a mutation that does not apply was not reported" "rules-2sp"
+fi
 for mutant in "code:$SB/link/code.py:$ADR:$RULES" "ADR-008:$CODE:$SB/link/adr.md:$RULES" "rules:$CODE:$ADR:$SB/link/rules.md"; do
     IFS=: read -r label c a r <<<"$mutant"
     if out=$(link_check "$c" "$a" "$r" 2>&1); then
