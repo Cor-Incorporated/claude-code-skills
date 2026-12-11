@@ -311,12 +311,17 @@ expect_block "rejected: Reviewed-Head is a 7-character short sha" 0 1 \
     "is not 40 lowercase hex" Reviewed-Head=abc1234
 expect_block "rejected: Reviewed-Head is uppercase hex" 0 1 "is not 40 lowercase hex" Reviewed-Head=$UPPER
 expect_block "rejected: Reviewer-Tool cursor" 0 1 \
-    "Reviewer-Tool cursor is not one of claude-code, codex, opencode" Reviewer-Tool=cursor
+    "Reviewer-Tool cursor is not one of claude-code, codex, grok, opencode" Reviewer-Tool=cursor
 expect_block "rejected: Read-Only is the value of another tool" 0 1 \
     "Read-Only opencode-agent=review is not codex-sandbox=read-only, the value for codex" \
     Read-Only=opencode-agent=review
 expect_block "counted: opencode with opencode-agent=review" 1 0 "" \
     Reviewer-Tool=opencode Read-Only=opencode-agent=review
+expect_block "counted: grok with grok-sandbox=read-only" 1 0 "vendors differ: reviewer grok-4.7-build, xai" \
+    Reviewer-Tool=grok Read-Only=grok-sandbox=read-only Reviewer-Model=grok-4.7-build
+expect_block "rejected: grok with the plan-mode value" 0 1 \
+    "Read-Only grok-permission=plan is not grok-sandbox=read-only, the value for grok" \
+    Reviewer-Tool=grok Read-Only=grok-permission=plan Reviewer-Model=grok-4.7-build
 expect_block "counted: claude-code with claude-tools=Read,Grep,Glob" 1 0 "" \
     Reviewer-Tool=claude-code Read-Only=claude-tools=Read,Grep,Glob
 expect_block "rejected: a mandatory key is missing" 0 1 "missing keys: Findings" omit=Findings
@@ -1616,6 +1621,72 @@ PY
         bad "mutant missing key failed for an unexpected reason" "$output"
     fi
 fi
+
+# ---------------------------------------------------------------------------------------------
+echo ""
+echo "=== f. 読み手の表の 3 か所（code・ADR-008・rules）が同じ道具を挙げる ==="
+# 同じ事実が 3 か所にある: review_evidence.py の READ_ONLY_FOR_TOOL（強制の側）、ADR-008 の
+# 表と塊の見本、rules/delegation.md の表と塊の見本。片方だけ変えると、両方の値を挙げて落ちる。
+# link_check <review_evidence.py> <ADR-008> <delegation.md> — 一致で 0、食い違いで 1（両側を出す）
+link_check() {
+    python3 -I - "$@" <<'PY'
+import importlib.util
+import re
+import sys
+
+code_path, adr_path, rules_path = sys.argv[1:4]
+spec = importlib.util.spec_from_file_location("review_evidence_under_test", code_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+code_tools = set(mod.READ_ONLY_FOR_TOOL)
+code_values = set(mod.READ_ONLY_FOR_TOOL.values())
+
+
+def template(text, key):
+    m = re.search(r"^%s: <?([^>\n]*)>?$" % key, text, re.M)
+    return {v.strip() for v in m.group(1).split("|")} if m else set()
+
+
+problems = []
+for name, path, eligible in ((("ADR-008"), adr_path, "| Eligible |"), ("rules", rules_path, "| 可 |")):
+    text = open(path, encoding="utf-8").read()
+    rows = [ln for ln in text.splitlines() if ln.startswith("|") and (ln.rstrip().endswith(eligible) or eligible + " " in ln)]
+    tools = template(text, "Reviewer-Tool")
+    values = template(text, "Read-Only")
+    if tools != code_tools:
+        problems.append(f"{name} Reviewer-Tool {sorted(tools)} != code {sorted(code_tools)}")
+    if values != code_values:
+        problems.append(f"{name} Read-Only {sorted(values)} != code {sorted(code_values)}")
+    if len(rows) != len(code_tools):
+        problems.append(f"{name} eligible rows {len(rows)} != code tools {len(code_tools)} ({sorted(code_tools)})")
+for p in problems:
+    print(p)
+sys.exit(1 if problems else 0)
+PY
+}
+ADR="$ROOT/docs/adr/008-second-reader-by-condition.md"
+RULES="$ROOT/rules/delegation.md"
+CODE="$ROOT/scripts/lib/review_evidence.py"
+if out=$(link_check "$CODE" "$ADR" "$RULES" 2>&1); then
+    ok "the three places list the same reader tools and Read-Only values"
+else
+    bad "the three places disagree" "$(flat "$out")"
+fi
+# 赤の確かめ: 1 か所だけから grok を外した写しは、両側の値を挙げて落ちる。
+mkdir -p "$SB/link"
+grep -v '"grok": "grok-sandbox=read-only",' "$CODE" >"$SB/link/code.py"
+grep -v '^| Grok |' "$ADR" >"$SB/link/adr.md"
+sed 's/ | grok$//; s/ | grok-sandbox=read-only>$/>/' "$RULES" >"$SB/link/rules.md"
+for mutant in "code:$SB/link/code.py:$ADR:$RULES" "ADR-008:$CODE:$SB/link/adr.md:$RULES" "rules:$CODE:$ADR:$SB/link/rules.md"; do
+    IFS=: read -r label c a r <<<"$mutant"
+    if out=$(link_check "$c" "$a" "$r" 2>&1); then
+        bad "mutant without grok in $label stays green" "$c $a $r"
+    elif grep -q "grok" <<<"$out" && grep -q "!=" <<<"$out"; then
+        ok "mutant without grok in $label goes red: $(flat "$out")"
+    else
+        bad "mutant without grok in $label failed for an unexpected reason" "$(flat "$out")"
+    fi
+done
 
 echo ""
 echo "---"

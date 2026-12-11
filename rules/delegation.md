@@ -127,6 +127,7 @@ trailer が無い、値が不正、または複数値が競合する commit は 
 | Codex CLI | `codex exec -s read-only` | 可 |
 | OpenCode 2.x | `opencode2 run --agent review` | 可 |
 | Claude Code | Subagent with only `Read`, `Grep`, `Glob` | 可 |
+| Grok | `grok -p --sandbox read-only`（`~/.grok`・`/tmp` の外の folder から起こす） | 可 |
 | Cursor | `cursor-agent -p --mode plan` / `cursor-agent -p --mode ask` | 不可 |
 
 表で「可」の起こし方だけを数える。書き手が試験を流し、差分範囲・コマンド・生出力を読み手の prompt に載せる。その証跡で確かめられない主張は、書き手が測るべき質問として返す。`Findings` の件数には、証跡で確かめられる finding だけを数える。読み手への prompt は「答えの最後は `Status: unverified`。何も保存・配布していない」で終える。
@@ -135,12 +136,12 @@ trailer が無い、値が不正、または複数値が競合する commit は 
 
 ```text
 Review-Evidence: v1
-Reviewer-Tool: codex | opencode | claude-code
+Reviewer-Tool: codex | opencode | claude-code | grok
 Reviewer-Model: <model>
 Author-Model: <model | human | unknown>
 Reviewed-Head: <40 桁の sha>
 Reviewed-At: <ISO 8601>
-Read-Only: <codex-sandbox=read-only | opencode-agent=review | claude-tools=Read,Grep,Glob>
+Read-Only: <codex-sandbox=read-only | opencode-agent=review | claude-tools=Read,Grep,Glob | grok-sandbox=read-only>
 Findings: critical=<n> high=<n> medium=<n> low=<n>
 Same-Vendor-Reason: <同じ vendor に切り替えた理由を 1 行>
 ```
