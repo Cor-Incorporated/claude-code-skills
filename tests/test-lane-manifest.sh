@@ -86,10 +86,11 @@ out="$(run "$SB/none.json")"; rc=$?
 [[ $rc -eq 0 ]] && ok "worktree none + commit_allowed false is a valid commit-0 lane" || bad "commit-0 lane" "$out"
 
 # 宣言側の片側変異: SKILL.md の表に HP 行を 1 本足すと、既存の台帳が red になる
-sed 's/^| HP-6 |/| HP-7 | test row | x |\n| HP-6 |/' "$SKILL" >"$SB/SKILL-plus.md"
-grep -q '^| HP-7 |' "$SB/SKILL-plus.md" || printf '| HP-7 | test row | x |\n' >>"$SB/SKILL-plus.md"
+# 足す行の ID は、表に無い HP-99（本物の行の番号と重ならない）
+sed 's/^| HP-6 |/| HP-99 | test row | x |\n| HP-6 |/' "$SKILL" >"$SB/SKILL-plus.md"
+grep -q '^| HP-99 |' "$SB/SKILL-plus.md" || printf '| HP-99 | test row | x |\n' >>"$SB/SKILL-plus.md"
 out="$(run "$SB/good.json" "$SB/SKILL-plus.md")"; rc=$?
-[[ $rc -ne 0 && "$out" == *"HP-7"* ]] && ok "a new HP row in SKILL.md turns an old manifest red" || bad "SKILL.md side mutation" "rc=$rc out=$out"
+[[ $rc -ne 0 && "$out" == *"HP-99"* ]] && ok "a new HP row in SKILL.md turns an old manifest red" || bad "SKILL.md side mutation" "rc=$rc out=$out"
 
 python3 -c 'import yaml' 2>/dev/null || echo "SKIP: PyYAML not installed; the YAML template check did not run"
 python3 -c 'import yaml' 2>/dev/null && {

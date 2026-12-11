@@ -18,7 +18,7 @@ created: "2026-10-30T02:15:00+09:00"
 orchestrator: local_00000000-0000-0000-0000-000000000000
 common_clauses: skills/handover/common-clauses.md
 
-standard_prohibitions: [HP-1, HP-2, HP-3, HP-4, HP-5, HP-6]
+standard_prohibitions: [HP-1, HP-2, HP-3, HP-4, HP-5, HP-6, HP-7]
 
 lanes:
   - topic: example-lane
