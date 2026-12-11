@@ -1628,6 +1628,7 @@ echo "=== f. 読み手の表の 3 か所（code・ADR-008・rules）が同じ道
 # 同じ事実が 3 か所にある: review_evidence.py の READ_ONLY_FOR_TOOL（強制の側）、ADR-008 の
 # 表と塊の見本、rules/delegation.md の表と塊の見本。片方だけ変えると、両方の値を挙げて落ちる。
 # link_check <review_evidence.py> <ADR-008> <delegation.md> — 一致で 0、食い違いで 1（両側を出す）
+# 限り: この照らしは字を比べる。文書が表として描かれる事（Markdown の表示）までは見ない（人の査読で見る）。
 link_check() {
     python3 -I - "$@" <<'PY'
 import importlib.util
@@ -1682,6 +1683,34 @@ for name, path in (("ADR-008", adr_path), ("rules", rules_path)):
     if nb != 1 or ne != 1 or lines.index(BEGIN) > lines.index(END):
         problems.append(f"{name}: reader-table markers begin={nb} end={ne} (expected one each, begin first)")
         continue
+    # A marker inside a fenced code block is example text, not the table (CommonMark: a fence closes on
+    # the same character, at least as long, with nothing after it). The markers start at column 0, so an
+    # indented code block cannot hold them (the exact line match above already requires that).
+    fence = ""
+    fenced_at = {}
+    for k, ln in enumerate(lines):
+        m = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", ln)
+        if m and not fence:
+            fence = m.group(1)
+        elif m and fence and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
+            fence = ""
+        elif ln in (BEGIN, END):
+            fenced_at[ln] = bool(fence)
+    for marker, inside in fenced_at.items():
+        if inside:
+            problems.append(f"{name}: reader-table marker {marker[:28]!r}... is inside a code fence")
+    # Outside the markers, no other table may carry the official header (cells compared after trimming
+    # spaces), so a look-alike table cannot sit next to the official one.
+    def cells_of(ln):
+        t = ln.strip()
+        t = t[1:] if t.startswith("|") else t
+        t = t[:-1] if t.endswith("|") else t
+        return [c.strip() for c in t.split("|")]
+    want_header = cells_of(header)
+    b, e = lines.index(BEGIN), lines.index(END)
+    for k, ln in enumerate(lines):
+        if (k <= b or k >= e) and "|" in ln and cells_of(ln) == want_header:
+            problems.append(f"{name}: line {k + 1} {ln!r} repeats the reader table header outside the markers")
     body = lines[lines.index(BEGIN) + 1 : lines.index(END)]
     separator = "| " + " | ".join(["---"] * ncols) + " |"
     want = [header, separator] + [None] * len(expected_rows)
@@ -1782,6 +1811,18 @@ for doc in ADR RULES; do
         cat "$src"
     } >"$SB/link/$doc-decoy.md"
 done
+for doc in ADR RULES; do
+    if ! python3 -I - "$SB/link/$doc-decoy.md" <<'CHK'
+import sys
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+decoy = "| Grok | `grok -p --sandbox read-only` | x |"
+begin = next(k for k, ln in enumerate(lines) if ln.startswith("<!-- reader-table:begin"))
+sys.exit(0 if decoy in lines[:begin] else 1)
+CHK
+    then
+        bad "decoy row was not created before the markers" "$SB/link/$doc-decoy.md"
+    fi
+done
 expect_red "decoy example row before the plan tables" "ADR-008: $ROW_PLAN" "rules: $ROW_PLAN" \
     -- "$CODE" "$SB/link/ADR-decoy.md" "$SB/link/RULES-decoy.md"
 # 読み手の入力（3 回目の 4 つ）: 文書を少し変えて、正式の表を取り違えさせる形。どれも印の中の比べで落ちる。
@@ -1807,6 +1848,12 @@ if kind == "header-2sp":
     text += "\n```text\n" + original + "\n```\n"
 elif kind == "row-no-pipe":
     text = once(text, CURSOR, CURSOR + "\nGrok | `grok -p --permission-mode plan` | 可 |")
+elif kind == "fenced-lookalike":
+    begin = next(ln for ln in text.splitlines() if ln.startswith("<!-- reader-table:begin"))
+    end = "<!-- reader-table:end -->"
+    block = text[text.index(begin):text.index(end) + len(end)]
+    lookalike = "| ツール  | 起こし方 | 可否 |\n| --- | --- | --- |\n| Grok | `grok -p --permission-mode plan` | 可 |"
+    text = once(text, block, "```\n" + block + "\n```\n\n" + lookalike)
 elif kind == "separator":
     text = once(text, HEADER + "\n| --- | --- | --- |", HEADER + "\n| x | x | x |")
 elif kind == "verdict-elsewhere":
@@ -1817,13 +1864,17 @@ else:
 open(dst, "w", encoding="utf-8").write(text)
 FIX
 }
-for kind in header-2sp row-no-pipe separator verdict-elsewhere; do
+for kind in header-2sp row-no-pipe separator verdict-elsewhere fenced-lookalike; do
     fixture "$kind" "$RULES" "$SB/link/rules-$kind.md" || bad "fixture $kind did not apply" "$RULES"
 done
 expect_red "reader input: header with two spaces, original table in a code block" \
     "rules: reader table line 1 '| ツール  | 起こし方 | 可否 |'" -- "$CODE" "$ADR" "$SB/link/rules-header-2sp.md"
 expect_red "reader input: a row without the leading pipe after Cursor" \
     "rules: reader table has 8 lines, expected 7" -- "$CODE" "$ADR" "$SB/link/rules-row-no-pipe.md"
+expect_red "reader input: markers and table inside a code fence, a look-alike plan table after it" \
+    "rules: reader-table marker '<!-- reader-table:begin (tes'... is inside a code fence" \
+    "rules: reader-table marker '<!-- reader-table:end -->'... is inside a code fence" \
+    "repeats the reader table header outside the markers" -- "$CODE" "$ADR" "$SB/link/rules-fenced-lookalike.md"
 expect_red "reader input: separator row of x" \
     "rules: reader table line 2 '| x | x | x |'" -- "$CODE" "$ADR" "$SB/link/rules-separator.md"
 expect_red "reader input: Grok ineligible, an eligible note in another table" \
