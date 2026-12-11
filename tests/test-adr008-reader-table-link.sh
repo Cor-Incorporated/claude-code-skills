@@ -12,6 +12,7 @@ EXPECTED_VERDICTS = {
     "Codex CLI": "Eligible",
     "OpenCode 2.x": "Eligible",
     "Claude Code": "Eligible",
+    "Grok": "Eligible",
     "Cursor": "Ineligible",
 }
 RULES_VERDICTS = {"可": "Eligible", "不可": "Ineligible"}
@@ -82,7 +83,7 @@ def compare(adr_path, rules_path):
     except ValueError as error:
         print(f"FAIL: {error}")
         return 1
-    print("PASS: ADR-008 and delegation rules agree on four reader rows and Review-Evidence key order")
+    print("PASS: ADR-008 and delegation rules agree on five reader rows and Review-Evidence key order")
     return 0
 
 
@@ -145,8 +146,8 @@ with TemporaryDirectory(dir=script.parent, prefix=".adr008-reader-table-") as te
         "Codex CLI: launch method differs",
     )
     assert_rejected(
-        script, fixture, "one-sided fifth row", adr, rules_extra_row,
-        "reader row count differs: ADR=4, rules=5",
+        script, fixture, "one-sided sixth row", adr, rules_extra_row,
+        "reader row count differs: ADR=5, rules=6",
     )
     assert_rejected(
         script, fixture, "one-sided Cursor eligibility change", adr, rules_cursor_eligible,
