@@ -208,7 +208,7 @@ origin が一致するか、base が origin にあるか、worktree が `<cwd>/.
 | HP-4 | Mac からクラスタのノード・NAS への `nc`/`curl`/`rsync`/`scp` は 5.16.0 の床に許可リストが無く止まる。止まったら人間ゲートに書き、同じ宛先への同じ操作を `ssh` や引用で包んで Mac から通さない（HP-1）。ノード自身の作業（そのノードのディスク、ノードの LAN 内の測定）は元々ノードへ ssh して行う運用で、報告には「どのノードで測ったか」を書く。Mac から届かない宛先を届いたと書かない | 2026-10-30 NAS レーン `nc -z 192.168.11.23 445` |
 | HP-5 | `setup.sh` を develop 以外で走らせない。配る前に `bash tests/test-runtime-floor-allowlist.sh`（L4: `enabledPlugins` ↔ インストール実体）を通す。id がずれた settings.json を配ると plugin（床と R01〜R13）が丸ごと無効になる | 2026-10-30 `claude-code-harness@` → `harness@` |
 | HP-6 | Codex への委任に codex MCP（`codex mcp-server`）を使わない。codex-cli 0.165.0 で subcommand が無くなり CONNECTION_CLOSED になる。委任は `codex exec` 経路（delegation.md 経路 C） | 2026-10-30 F6 |
-| HP-7 | 秘密を取る command（金庫・keychain・secret manager から値を取り出す物）を含む行と、課金の同意の印（env の値など）を付けた行は、レーンは流さない。写して一部を置き換えた物・試しの物も流さない。人間が実行する行を用意する時は、秘密を取る行とほかの行を分けて書き、レーンが試すのは秘密を取る部分が初めから無い行だけ | 2026-12-11 の決め |
+| HP-7 | 操作全体を見て、秘密を取る command を呼ぶ行と、課金の同意の印が付く行は、レーンは流さない。script・関数・alias・子プロセスを経由して秘密を取る command に届く行と、env・設定から課金の同意の印を引き継ぐ行も含む。写して一部を置き換えた物・試しの物も流さない。人間が実行する行を用意する時は、秘密を取る行とほかの行を分けて書き、レーンが試すのは秘密を取る部分が初めから無い行だけ | 2026-12-11 の決め |
 
 ## 注意・禁止事項
 

@@ -29,7 +29,16 @@ git -C "$SB/repo" push -q origin develop
 git -C "$SB/repo" fetch -q origin
 mkdir -p "$SB/reports"
 
-IDS="$(python3 -c 'import json,re,sys;print(json.dumps(sorted(set(re.findall(r"^\|\s*(HP-\d+)\s*\|",open(sys.argv[1]).read(),re.M)))))' "$SKILL")"
+skill_ids() {
+  python3 - "$1" <<'PY'
+import json, re, sys
+from pathlib import Path
+
+ids = re.findall(r"^\|\s*(HP-\d+)\s*\|", Path(sys.argv[1]).read_text(), re.M)
+print(json.dumps(sorted(set(ids))))
+PY
+}
+IDS="$(skill_ids "$SKILL")"
 
 write_manifest() { # $1 = out path, $2 = python expression applied to manifest m
   python3 - "$1" "$SB" "$IDS" "$2" <<'PY'
@@ -79,18 +88,40 @@ case_red "a lane that is not a mapping" 'm["lanes"].append("oops")' "must be a m
 a_list() { printf '[1,2]' >"$SB/list.json"; python3 "$V" "$SB/list.json" "$SKILL" 2>&1; }
 out="$(a_list)"; rc=$?
 [[ $rc -eq 1 && "$out" == *"must be a mapping"* ]] && ok "a list-shaped manifest is rejected without a traceback" || bad "list manifest" "rc=$rc $out"
-case_red "a standard prohibition dropped from the manifest" 'm["standard_prohibitions"]=m["standard_prohibitions"][:-1]' "standard_prohibitions: missing"
+
+case_missing_id() { # $1 = name, $2 = manifest, $3 = SKILL.md, $4 = missing ID
+  local out rc
+  out="$(run "$2" "$3")"; rc=$?
+  if [[ $rc -ne 0 && "$out" == *"standard_prohibitions: missing ['$4']"* &&
+        "$out" == *"SKILL.md declares"* && "$out" == *"manifest has"* ]]; then
+    ok "$1 → red ($4)"
+  else
+    bad "$1 ($4)" "rc=$rc out=$out"
+  fi
+}
+
+if [[ "$IDS" == *'"HP-7"'* ]]; then
+  write_manifest "$SB/missing-hp-7.json" 'm["standard_prohibitions"].remove("HP-7")'
+  case_missing_id "台帳から標準禁止事項を 1 件落とす" "$SB/missing-hp-7.json" "$SKILL" HP-7
+else
+  bad "SKILL.md の標準枠に HP-7 がある" "SKILL.md の標準枠に HP-7 が無い"
+fi
 
 write_manifest "$SB/none.json" 'm["lanes"][0]["worktree"]="none"; m["lanes"][0]["commit_allowed"]=False'
 out="$(run "$SB/none.json")"; rc=$?
 [[ $rc -eq 0 ]] && ok "worktree none + commit_allowed false is a valid commit-0 lane" || bad "commit-0 lane" "$out"
 
-# 宣言側の片側変異: SKILL.md の表に HP 行を 1 本足すと、既存の台帳が red になる
-# 足す行の ID は、表に無い HP-99（本物の行の番号と重ならない）
-sed 's/^| HP-6 |/| HP-99 | test row | x |\n| HP-6 |/' "$SKILL" >"$SB/SKILL-plus.md"
-grep -q '^| HP-99 |' "$SB/SKILL-plus.md" || printf '| HP-99 | test row | x |\n' >>"$SB/SKILL-plus.md"
-out="$(run "$SB/good.json" "$SB/SKILL-plus.md")"; rc=$?
-[[ $rc -ne 0 && "$out" == *"HP-99"* ]] && ok "a new HP row in SKILL.md turns an old manifest red" || bad "SKILL.md side mutation" "rc=$rc out=$out"
+# SKILL.md の標準枠に HP-99 の行を 1 本足して検証する。
+row='| HP-99 | 検査用の行 | 検査用 |'
+awk -v row="$row" '/^\| HP-6 \|/ { print row } { print }' "$SKILL" >"$SB/SKILL-plus.md"
+row_count="$(grep -Fxc -- "$row" "$SB/SKILL-plus.md")"
+mutated_ids="$(skill_ids "$SB/SKILL-plus.md")"
+expected_ids="$(python3 -c 'import json, sys; print(json.dumps(sorted(json.loads(sys.argv[1]) + ["HP-99"])))' "$IDS")"
+if [[ "$row_count" == 1 && "$mutated_ids" == "$expected_ids" ]]; then
+  case_missing_id "SKILL.md の標準枠に 1 行足す" "$SB/good.json" "$SB/SKILL-plus.md" HP-99
+else
+  bad "SKILL.md の標準枠に HP-99 の行を 1 本だけ足す" "行数=$row_count 期待する ID=$expected_ids 実測の ID=$mutated_ids"
+fi
 
 python3 -c 'import yaml' 2>/dev/null || echo "SKIP: PyYAML not installed; the YAML template check did not run"
 python3 -c 'import yaml' 2>/dev/null && {

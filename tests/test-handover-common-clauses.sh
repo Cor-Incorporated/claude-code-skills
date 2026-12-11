@@ -59,15 +59,24 @@ fi
 echo
 echo "=== 条項の中身（#91 と 2026-09-03 の事故が名指しで入っていること） ==="
 # 「ファイルはあるが中身が空」を防ぐ。各項目は実際の事故に対応する。
-while IFS='|' read -r needle label; do
-  [ -z "$needle" ] && continue
-  if grep -q "$needle" "$CLAUSES"; then
-    ok "条項: $label"
-  else
-    # 変数直後が全角括弧だと曖昧展開 lint に掛かる。必ず ${} で括る。
-    bad "条項が欠けている: ${label}（grep '${needle}'）"
-  fi
-done <<'EOF'
+check_clause_needles() {
+  local file="$1" report="${2:-}" needle label missing=0
+
+  while IFS='|' read -r needle label; do
+    [ -z "$needle" ] && continue
+    if grep -q "$needle" "$file"; then
+      if [ "$report" = report ]; then
+        ok "条項: $label"
+      fi
+    else
+      missing=1
+      if [ "$report" = report ]; then
+        bad "条項が欠けている: ${label}（grep '${needle}'）"
+      else
+        printf '%s\n' "$label"
+      fi
+    fi
+  done <<'EOF'
 worktree add|worktree を切る手順が実コマンドで書いてある
 共有チェックアウトのブランチを切り替えない|事故 2（ブランチ切替）
 git add -A|事故 1 後半（無差別ステージング）
@@ -83,13 +92,21 @@ match-head-commit|merge の固定は --match-head-commit で行う（コマン�
 __pycache__|掃除基準の生成物除外（実測で現れたものだけ）
 再生成可能|生成物は「base に無い」に数えない
 基準を曲げて|裁量で 1 本だけ消さない
-止められたら、その場で止まり|守りに止められたら止まって報告する
+止められたら、その場で止まり、止められた理由と試そうとした操作の要約を報告する|守りに止められたら止まって理由と操作の要約を報告する
 同じ効果をやり直さない|止められた操作を別の道でやり直さない
-守りの設定・hook・guardrail・sandbox の file を読まない|守りの設定・code を読まない
-秘密を取る command|秘密を取る行を流さない
-課金の同意の印|課金の同意の印を付けた行を流さない
-写して一部を置き換えた物|置き換えた写しも流さない
+引数や出力に秘密の値があれば伏せ、報告に書かない|引数や出力の秘密の値を報告に書かない
+守りの設定・hook・guardrail・sandbox の file を読まない|守りの file を読まない
+守りを直すレーンと、そのレーンが読んでよい file を人間が明示して承認した時だけ、承認された file に限り読める|人間がレーンと file を承認した範囲だけ読める
+操作全体を見て、秘密を取る command を呼ぶ行と、課金の同意の印が付く行は、レーンは流さない|秘密を取る行や課金同意のある行を流さない
+script・関数・alias・子プロセスを経由して秘密を取る command に届く行|間接実行で秘密を取る行も含む
+env・設定から課金の同意の印を引き継ぐ行も含む|引き継いだ課金同意のある行も含む
+写して一部を置き換えた物・試しの物も流さない|置き換えた写しや試しの行も流さない
+秘密を取る行とほかの行を分けて書き、レーンが試すのは秘密を取る部分が初めから無い行だけ|人間が実行する行を分け、レーンは秘密を取らない行だけ試す
 EOF
+  return "$missing"
+}
+
+check_clause_needles "$CLAUSES" report
 
 echo
 echo "=== 実値主義: 参照だけの記述を条項に残さない ==="
@@ -134,6 +151,44 @@ if HANDOVER_CLAUSES_CHILD=1 bash "$TMP/b/tests/$(basename "$0")" >/dev/null 2>&1
   bad "陰性(結線切断) SKILL.md の参照を消しても緑 = リンクを見ていない"
 else
   ok "陰性(結線切断) SKILL.md の参照を消すと red になる"
+fi
+
+check_removed_bullet() {
+  local lead="$1" expected="$2" missing
+  awk -v lead="- **$lead" 'index($0, lead) != 1' "$CLAUSES" > "$TMP/clauses-mutation.md"
+
+  if missing="$(check_clause_needles "$TMP/clauses-mutation.md")"; then
+    bad "陰性(条項削除) ${lead} の削除を検出しない"
+  elif grep -Fxq -- "$expected" <<< "$missing"; then
+    ok "陰性(条項削除) 欠けた条項: ${missing//$'\n'/、}"
+  else
+    bad "陰性(条項削除) ${expected} の欠落を報告しない: $missing"
+  fi
+}
+
+# 元の条項が揃っている時だけ、削除によって欠けた条項を照合する。
+if [ "$fail" -eq 0 ]; then
+  check_removed_bullet '守り・hook・sandbox・guardrail に止められたら' '止められた操作を別の道でやり直さない'
+  check_removed_bullet '守りの設定・hook・guardrail・sandbox の file を読まない' '守りの file を読まない'
+  check_removed_bullet '操作全体を見て、秘密を取る command' '秘密を取る行や課金同意のある行を流さない'
+
+  # 文の削除は python で行う（sed の [^。] はロケールによってバイト単位になる）
+  python3 - "$CLAUSES" "$TMP/clauses-mutation.md" <<'PY'
+import re, sys
+out = []
+for line in open(sys.argv[1], encoding="utf-8").read().split("\n"):
+    if line.startswith("- **操作全体を見て、秘密を取る command "):
+        line = re.sub("人間が実行する行を用意する時は、[^。]*。", "", line)
+    out.append(line)
+open(sys.argv[2], "w", encoding="utf-8").write("\n".join(out))
+PY
+  if missing="$(check_clause_needles "$TMP/clauses-mutation.md")"; then
+    bad "陰性(行の分離) 行を分ける文の削除を検出しない"
+  elif [ "$missing" = '人間が実行する行を分け、レーンは秘密を取らない行だけ試す' ]; then
+    ok "陰性(行の分離) 欠けた条項: $missing"
+  else
+    bad "陰性(行の分離) 行を分ける条項だけが欠けると報告しない: $missing"
+  fi
 fi
 
 echo
