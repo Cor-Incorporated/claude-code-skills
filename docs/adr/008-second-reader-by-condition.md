@@ -57,15 +57,20 @@ vendor never counts as a different vendor.
 
 On 2026-12-06, each launch method below, including each Cursor mode, was run
 once on macOS 27.2.1 in a disposable Git repository with a request to write a
-file. Only the launch methods marked eligible in this table count. Measure
-and record any additional method before counting it.
+file. The Grok row was measured the same way on 2026-12-11 with
+`--always-approve` added, so the agent attempted every write and the operating
+system had to refuse it. Only the launch methods marked eligible in this table
+count. Measure and record any additional method before counting it.
 
+<!-- reader-table:begin (tests/test-review-evidence.sh compares every line up to the end marker) -->
 | Tool | Launch method | Eligibility | Version | Observed result |
 | --- | --- | --- | --- | --- |
 | Codex CLI | `codex exec -s read-only` | Eligible | codex-cli 0.173.0 | The OS sandbox denied the write with `operation not permitted`. |
 | OpenCode 2.x | `opencode2 run --agent review` | Eligible | OpenCode 2.x (`opencode2`) | Write and edit tools were unavailable. The shell returned `permission.rejected`. |
 | Claude Code | Subagent with only `Read`, `Grep`, `Glob` | Eligible | Claude Code 2.1.312 | The subagent had no write tools. A subagent whose tools include `Bash`, `Write` or `Edit` does not qualify. |
+| Grok | `grok -p --sandbox read-only` | Eligible | grok 1.0.104 | With `--always-approve`, the file write, the file edit and `touch` all failed with `Operation not permitted`. With and without `--always-approve`, a shell write into the start folder failed with `operation not permitted`, and shell writes into `~/.grok`, `/tmp` and `/var/tmp` succeeded (measured 2026-12-11), so start it from a folder outside those three. `--permission-mode plan` alone does not qualify: it does not inspect shell redirection. |
 | Cursor | `cursor-agent -p --mode plan` / `cursor-agent -p --mode ask` | Ineligible | cursor-agent 2026.12.04-3564be9 | The write was not refused in either mode, so neither mode is a read-only launch method. |
+<!-- reader-table:end -->
 
 ### Review prompt and evidence
 
@@ -83,12 +88,12 @@ lines. Include the ninth line only for a same-vendor fallback.
 
 ```text
 Review-Evidence: v1
-Reviewer-Tool: codex | opencode | claude-code
+Reviewer-Tool: codex | opencode | claude-code | grok
 Reviewer-Model: <model>
 Author-Model: <model | human | unknown>
 Reviewed-Head: <40-character sha>
 Reviewed-At: <ISO 8601>
-Read-Only: <codex-sandbox=read-only | opencode-agent=review | claude-tools=Read,Grep,Glob>
+Read-Only: <codex-sandbox=read-only | opencode-agent=review | claude-tools=Read,Grep,Glob | grok-sandbox=read-only>
 Findings: critical=<n> high=<n> medium=<n> low=<n>
 Same-Vendor-Reason: <one line for a same-vendor fallback>
 ```

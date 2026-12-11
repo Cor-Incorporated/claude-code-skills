@@ -21,7 +21,7 @@ A block counts when all of these hold:
   - all eight mandatory keys are present and not empty
     (Same-Vendor-Reason is optional)
   - Reviewed-Head is 40 lowercase hex characters and equals --head exactly
-  - Reviewer-Tool is codex, opencode or claude-code and Read-Only is the value
+  - Reviewer-Tool is codex, opencode, claude-code or grok and Read-Only is the value
     of that tool
   - Findings has one count each for critical, high, medium, and low. Counts are
     nonnegative decimal integers of at most nine digits, without leading zeros.
@@ -67,6 +67,7 @@ READ_ONLY_FOR_TOOL = {
     "codex": "codex-sandbox=read-only",
     "opencode": "opencode-agent=review",
     "claude-code": "claude-tools=Read,Grep,Glob",
+    "grok": "grok-sandbox=read-only",
 }
 VENDORS = (
     ("glm", "zhipu"),
