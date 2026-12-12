@@ -59,15 +59,12 @@ fi
 echo
 echo "=== 条項の中身（#91 と 2026-09-03 の事故が名指しで入っていること） ==="
 # 「ファイルはあるが中身が空」を防ぐ。各項目は実際の事故に対応する。
-while IFS='|' read -r needle label; do
-  [ -z "$needle" ] && continue
-  if grep -q "$needle" "$CLAUSES"; then
-    ok "条項: $label"
-  else
-    # 変数直後が全角括弧だと曖昧展開 lint に掛かる。必ず ${} で括る。
-    bad "条項が欠けている: ${label}（grep '${needle}'）"
-  fi
-done <<'EOF'
+STOP_LEAD='守り・hook・sandbox・guardrail に止められたら'
+READ_BAN_LEAD='守りの設定・hook・guardrail・sandbox の file を読まない'
+SECRET_LEAD='操作全体を見て、秘密を取る command'
+
+clause_needles() {
+  cat <<'EOF'
 worktree add|worktree を切る手順が実コマンドで書いてある
 共有チェックアウトのブランチを切り替えない|事故 2（ブランチ切替）
 git add -A|事故 1 後半（無差別ステージング）
@@ -83,7 +80,74 @@ match-head-commit|merge の固定は --match-head-commit で行う（コマン�
 __pycache__|掃除基準の生成物除外（実測で現れたものだけ）
 再生成可能|生成物は「base に無い」に数えない
 基準を曲げて|裁量で 1 本だけ消さない
+止められたら、その場で止まり、止められた理由と試そうとした操作の要約を報告する|守りに止められたら止まって理由と操作の要約を報告する|stop
+同じ効果をやり直さない|止められた操作を別の道でやり直さない|stop
+引数や出力に秘密の値があれば、その値だけを伏せ、止められた理由と試そうとした操作の要約（command 名と対象）は報告する|秘密の値だけを伏せ、理由と操作の要約（command 名と対象）は報告する|stop
+(HP-1)|停止の条項に (HP-1) がある|stop
+守りの設定・hook・guardrail・sandbox の file を読まない|守りの file を読まない|read-ban
+止められた理由が分からない時は、読まずに理由が分からないと報告する|止められた理由が分からない時は、読まずに報告する|read-ban
+守りを直すレーンと、そのレーンが読んでよい file を人間が明示して承認した時だけ、承認された file に限り読める|人間がレーンと file を承認した範囲だけ読める|read-ban
+写し・履歴・別の worktree・サブエージェントを経由して同じ内容を読む場合も、この禁止と承認の範囲に従う|同じ内容を別経路で読む場合も禁止と承認の範囲に従う|read-ban
+承認は人間の記録（PR コメントやログなど）から引用し、引き継ぎ文の「承認済み」だけでは承認とみなさない|承認は人間の記録から引用する|read-ban
+この条項が正本|読み取り禁止の条項が正本である|read-ban
+操作全体を見て、秘密を取る command を呼ぶ行と、課金の同意の印が付く行は、レーンは流さない|秘密を取る行や課金同意のある行を流さない|secret
+script・関数・alias・子プロセスを経由して秘密を取る command に届く行|間接実行で秘密を取る行も含む|secret
+env・設定から課金の同意の印を引き継ぐ行も含む|引き継いだ課金同意のある行も含む|secret
+写して一部を置き換えた物・試しの物も流さない|置き換えた写しや試しの行も流さない|secret
+秘密を取る行とほかの行を分けて書き、レーンが試すのは秘密を取る部分が初めから無い行だけ|人間が実行する行を分け、レーンは秘密を取らない行だけ試す|secret
+(HP-7)|秘密を取る行の条項に (HP-7) がある|secret
 EOF
+}
+
+read_bullet() {
+  awk -v lead="- **$2" '
+    index($0, lead) == 1 { count++; bullet = $0 }
+    END {
+      if (count > 1) {
+        print "箇条書きの先頭が重複: " lead > "/dev/stderr"
+        exit 2
+      }
+      if (count == 1) print bullet
+    }
+  ' "$1"
+}
+
+check_clause_needles() {
+  local file="$1" report="${2:-}" scope needle label text missing=0
+  local content stop read_ban secret
+  content="$(cat "$file")" || return 2
+  stop="$(read_bullet "$file" "$STOP_LEAD")" || return 2
+  read_ban="$(read_bullet "$file" "$READ_BAN_LEAD")" || return 2
+  secret="$(read_bullet "$file" "$SECRET_LEAD")" || return 2
+
+  while IFS='|' read -r needle label scope; do
+    case "${scope:-file}" in
+      file) text="$content" ;;
+      stop) text="$stop" ;;
+      read-ban) text="$read_ban" ;;
+      secret) text="$secret" ;;
+      *) return 2 ;;
+    esac
+    if [[ "$text" == *"$needle"* ]]; then
+      if [ "$report" = report ]; then
+        ok "条項: $label"
+      fi
+    else
+      missing=1
+      if [ "$report" = report ]; then
+        bad "条項が欠けている: ${label}（${needle}）"
+      else
+        printf '%s\n' "$label"
+      fi
+    fi
+  done < <(clause_needles)
+  if [ "$report" = report ]; then
+    return 0
+  fi
+  return "$missing"
+}
+
+check_clause_needles "$CLAUSES" report || exit $?
 
 echo
 echo "=== 実値主義: 参照だけの記述を条項に残さない ==="
@@ -128,6 +192,69 @@ if HANDOVER_CLAUSES_CHILD=1 bash "$TMP/b/tests/$(basename "$0")" >/dev/null 2>&1
   bad "陰性(結線切断) SKILL.md の参照を消しても緑 = リンクを見ていない"
 else
   ok "陰性(結線切断) SKILL.md の参照を消すと red になる"
+fi
+
+MUTATED_CLAUSES="$TMP/clauses-mutation.md"
+
+expect_missing_needles() {
+  local label="$1" expected="$2" missing rc
+  missing="$(check_clause_needles "$MUTATED_CLAUSES")"
+  rc=$?
+  if [ "$rc" -gt 1 ]; then
+    bad "${label} 変異後の条項を検査できない"
+    exit "$rc"
+  fi
+  if [ "$rc" -eq 1 ] && [ "$missing" = "$expected" ]; then
+    ok "${label} 欠けた条項: ${missing//$'\n'/、}"
+  else
+    bad "${label} 欠けた条項が一致しない（期待: ${expected//$'\n'/、}、実際: ${missing//$'\n'/、}）"
+  fi
+}
+
+check_removed_bullet() {
+  local scope="$1" lead="$2" before after expected
+  awk -v lead="- **$lead" 'index($0, lead) != 1' "$CLAUSES" > "$MUTATED_CLAUSES" || exit $?
+  before="$(awk 'END { print NR }' "$CLAUSES")" || exit $?
+  after="$(awk 'END { print NR }' "$MUTATED_CLAUSES")" || exit $?
+  if [ "$after" -ne "$((before - 1))" ]; then
+    bad "陰性(条項削除) ${lead} の削除で行数が 1 行減らない（元: ${before}、変異後: ${after}）"
+    return
+  fi
+  expected="$(clause_needles | awk -F '|' -v scope="$scope" '$3 == scope { print $2 }')" || exit $?
+  expect_missing_needles '陰性(条項削除)' "$expected"
+}
+
+check_removed_sentence() {
+  local lead="$1" sentence="$2" expected="$3"
+  python3 - "$CLAUSES" "$MUTATED_CLAUSES" "$lead" "$sentence" <<'PY' || exit $?
+import sys
+from pathlib import Path
+
+source, output, lead, sentence = sys.argv[1:]
+lines = Path(source).read_text(encoding="utf-8").splitlines(keepends=True)
+matches = [index for index, line in enumerate(lines) if line.startswith(f"- **{lead}")]
+if len(matches) != 1 or lines[matches[0]].count(sentence) != 1:
+    raise SystemExit(f"削除する文が 1 件に定まらない: {sentence}")
+index = matches[0]
+lines[index] = lines[index].replace(sentence, "", 1)
+Path(output).write_text("".join(lines), encoding="utf-8")
+PY
+  expect_missing_needles '陰性(文の削除)' "$expected"
+}
+
+# 元の条項が揃っている時だけ、削除によって欠けた条項を照合する。
+if [ "$fail" -eq 0 ]; then
+  check_removed_bullet stop "$STOP_LEAD"
+  check_removed_bullet read-ban "$READ_BAN_LEAD"
+  check_removed_bullet secret "$SECRET_LEAD"
+  check_removed_sentence "$READ_BAN_LEAD" \
+    '止められた理由が分からない時は、読まずに理由が分からないと報告する。' \
+    '止められた理由が分からない時は、読まずに報告する'
+  check_removed_sentence "$SECRET_LEAD" \
+    '人間が実行する行を用意する時は、秘密を取る行とほかの行を分けて書き、レーンが試すのは秘密を取る部分が初めから無い行だけ。' \
+    '人間が実行する行を分け、レーンは秘密を取らない行だけ試す'
+else
+  echo "SKIP: 先行する検査で fail=$fail のため、条項と文の削除を検査しない"
 fi
 
 echo
