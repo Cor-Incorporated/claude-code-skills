@@ -217,7 +217,7 @@ check_removed_bullet() {
   before="$(awk 'END { print NR }' "$CLAUSES")" || exit $?
   after="$(awk 'END { print NR }' "$MUTATED_CLAUSES")" || exit $?
   if [ "$after" -ne "$((before - 1))" ]; then
-    bad "陰性(条項削除) ${lead} の削除で行数が 1 行減らない（元: $before、変異後: $after）"
+    bad "陰性(条項削除) ${lead} の削除で行数が 1 行減らない（元: ${before}、変異後: ${after}）"
     return
   fi
   expected="$(clause_needles | awk -F '|' -v scope="$scope" '$3 == scope { print $2 }')" || exit $?
