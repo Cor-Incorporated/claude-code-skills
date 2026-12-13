@@ -311,12 +311,17 @@ expect_block "rejected: Reviewed-Head is a 7-character short sha" 0 1 \
     "is not 40 lowercase hex" Reviewed-Head=abc1234
 expect_block "rejected: Reviewed-Head is uppercase hex" 0 1 "is not 40 lowercase hex" Reviewed-Head=$UPPER
 expect_block "rejected: Reviewer-Tool cursor" 0 1 \
-    "Reviewer-Tool cursor is not one of claude-code, codex, opencode" Reviewer-Tool=cursor
+    "Reviewer-Tool cursor is not one of claude-code, codex, grok, opencode" Reviewer-Tool=cursor
 expect_block "rejected: Read-Only is the value of another tool" 0 1 \
     "Read-Only opencode-agent=review is not codex-sandbox=read-only, the value for codex" \
     Read-Only=opencode-agent=review
 expect_block "counted: opencode with opencode-agent=review" 1 0 "" \
     Reviewer-Tool=opencode Read-Only=opencode-agent=review
+expect_block "counted: grok with grok-sandbox=read-only" 1 0 "vendors differ: reviewer grok-4.7-build, xai" \
+    Reviewer-Tool=grok Read-Only=grok-sandbox=read-only Reviewer-Model=grok-4.7-build
+expect_block "rejected: grok with the plan-mode value" 0 1 \
+    "Read-Only grok-permission=plan is not grok-sandbox=read-only, the value for grok" \
+    Reviewer-Tool=grok Read-Only=grok-permission=plan Reviewer-Model=grok-4.7-build
 expect_block "counted: claude-code with claude-tools=Read,Grep,Glob" 1 0 "" \
     Reviewer-Tool=claude-code Read-Only=claude-tools=Read,Grep,Glob
 expect_block "rejected: a mandatory key is missing" 0 1 "missing keys: Findings" omit=Findings
@@ -1616,6 +1621,284 @@ PY
         bad "mutant missing key failed for an unexpected reason" "$output"
     fi
 fi
+
+# ---------------------------------------------------------------------------------------------
+echo ""
+echo "=== f. 読み手の表の 3 か所（code・ADR-008・rules）が同じ道具を挙げる ==="
+# 同じ事実が 3 か所にある: review_evidence.py の READ_ONLY_FOR_TOOL（強制の側）、ADR-008 の
+# 表と塊の見本、rules/delegation.md の表と塊の見本。片方だけ変えると、両方の値を挙げて落ちる。
+# link_check <review_evidence.py> <ADR-008> <delegation.md> — 一致で 0、食い違いで 1（両側を出す）
+# 限り: この照らしは字を比べる。文書が表として描かれる事（Markdown の表示）までは見ない（人の査読で見る）。
+link_check() {
+    python3 -I - "$@" <<'PY'
+import importlib.util
+import re
+import sys
+
+code_path, adr_path, rules_path = sys.argv[1:4]
+spec = importlib.util.spec_from_file_location("review_evidence_under_test", code_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+code_tools = set(mod.READ_ONLY_FOR_TOOL)
+code_values = set(mod.READ_ONLY_FOR_TOOL.values())
+
+
+def template(text, key):
+    m = re.search(r"^%s: <?([^>\n]*)>?$" % key, text, re.M)
+    return {v.strip() for v in m.group(1).split("|")} if m else set()
+
+
+# One place for each counted tool: the table name, the launch command both documents must show,
+# and the Read-Only value the code accepts. Both documents and the code are compared with it.
+PAIRS = {
+    "codex": ("Codex CLI", "`codex exec -s read-only`", "codex-sandbox=read-only"),
+    "opencode": ("OpenCode 2.x", "`opencode2 run --agent review`", "opencode-agent=review"),
+    "claude-code": ("Claude Code", "Subagent with only `Read`, `Grep`, `Glob`", "claude-tools=Read,Grep,Glob"),
+    "grok": ("Grok", "`grok -p --sandbox read-only`", "grok-sandbox=read-only"),
+}
+
+problems = []
+if set(PAIRS) != code_tools:
+    problems.append(f"pair table tools {sorted(PAIRS)} != code {sorted(code_tools)}")
+for tool, (row, launch, value) in PAIRS.items():
+    got = mod.READ_ONLY_FOR_TOOL.get(tool)
+    if got is not None and got != value:
+        problems.append(f"{tool}: code Read-Only {got!r} != pair table {value!r}")
+# The official reader table is the block between the two marker lines, and nothing else in the file.
+# Every line in it is compared with a line built from PAIRS: the header, the separator, then one row per
+# counted tool and one per ineligible tool, in that order, each in the canonical `| a | b | c |` form.
+BEGIN = "<!-- reader-table:begin (tests/test-review-evidence.sh compares every line up to the end marker) -->"
+END = "<!-- reader-table:end -->"
+INELIGIBLE = [("Cursor", "`cursor-agent -p --mode plan` / `cursor-agent -p --mode ask`")]
+LAYOUT = {
+    # name: (header, column count, eligible word, ineligible word)
+    "ADR-008": ("| Tool | Launch method | Eligibility | Version | Observed result |", 5, "Eligible", "Ineligible"),
+    "rules": ("| ツール | 起こし方 | 可否 |", 3, "可", "不可"),
+}
+expected_rows = [(row, launch, True) for row, launch, _ in PAIRS.values()] + [(r, l, False) for r, l in INELIGIBLE]
+for name, path in (("ADR-008", adr_path), ("rules", rules_path)):
+    header, ncols, yes, no = LAYOUT[name]
+    lines = open(path, encoding="utf-8").read().splitlines()
+    nb, ne = lines.count(BEGIN), lines.count(END)
+    if nb != 1 or ne != 1 or lines.index(BEGIN) > lines.index(END):
+        problems.append(f"{name}: reader-table markers begin={nb} end={ne} (expected one each, begin first)")
+        continue
+    # A marker inside a fenced code block is example text, not the table (CommonMark: a fence closes on
+    # the same character, at least as long, with nothing after it). The markers start at column 0, so an
+    # indented code block cannot hold them (the exact line match above already requires that).
+    fence = ""
+    fenced_at = {}
+    for k, ln in enumerate(lines):
+        m = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", ln)
+        if m and not fence:
+            fence = m.group(1)
+        elif m and fence and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
+            fence = ""
+        elif ln in (BEGIN, END):
+            fenced_at[ln] = bool(fence)
+    for marker, inside in fenced_at.items():
+        if inside:
+            problems.append(f"{name}: reader-table marker {marker[:28]!r}... is inside a code fence")
+    # Outside the markers, no other table may carry the official header (cells compared after trimming
+    # spaces), so a look-alike table cannot sit next to the official one.
+    def cells_of(ln):
+        t = ln.strip()
+        t = t[1:] if t.startswith("|") else t
+        t = t[:-1] if t.endswith("|") else t
+        return [c.strip() for c in t.split("|")]
+    want_header = cells_of(header)
+    b, e = lines.index(BEGIN), lines.index(END)
+    for k, ln in enumerate(lines):
+        if (k <= b or k >= e) and "|" in ln and cells_of(ln) == want_header:
+            problems.append(f"{name}: line {k + 1} {ln!r} repeats the reader table header outside the markers")
+    body = lines[lines.index(BEGIN) + 1 : lines.index(END)]
+    separator = "| " + " | ".join(["---"] * ncols) + " |"
+    want = [header, separator] + [None] * len(expected_rows)
+    if len(body) != len(want):
+        problems.append(f"{name}: reader table has {len(body)} lines, expected {len(want)} (header, separator, {len(expected_rows)} rows)")
+    for k, line in enumerate(body[: len(want)]):
+        if k < 2:
+            if line != want[k]:
+                problems.append(f"{name}: reader table line {k + 1} {line!r} != expected {want[k]!r}")
+            continue
+        row, launch, eligible = expected_rows[k - 2]
+        cells = [c.strip() for c in line[1:-1].split("|")] if line.startswith("| ") and line.endswith(" |") else []
+        canonical = "| " + " | ".join(cells) + " |"
+        if len(cells) != ncols or line != canonical:
+            problems.append(f"{name}: reader table line {k + 1} is not a {ncols}-cell row in canonical form: {line!r}")
+            continue
+        got = (cells[0], cells[1], cells[2])
+        exp = (row, launch, yes if eligible else no)
+        if got != exp:
+            problems.append(f"{name}: reader table row {k - 1} {got!r} != expected {exp!r}")
+    for key in ("Reviewer-Tool", "Read-Only"):
+        n = sum(1 for ln in lines if ln.startswith(key + ": "))
+        if n != 1:
+            problems.append(f"{name}: {n} lines start with {key + ': '!r}, expected 1 (the evidence template)")
+    text = "\n".join(lines)
+    tools = template(text, "Reviewer-Tool")
+    values = template(text, "Read-Only")
+    if tools != code_tools:
+        problems.append(f"{name} Reviewer-Tool {sorted(tools)} != code {sorted(code_tools)}")
+    if values != code_values:
+        problems.append(f"{name} Read-Only {sorted(values)} != code {sorted(code_values)}")
+for p in problems:
+    print(p)
+sys.exit(1 if problems else 0)
+PY
+}
+ADR="$ROOT/docs/adr/008-second-reader-by-condition.md"
+RULES="$ROOT/rules/delegation.md"
+CODE="$ROOT/scripts/lib/review_evidence.py"
+if out=$(link_check "$CODE" "$ADR" "$RULES" 2>&1); then
+    ok "the three places list the same reader tools and Read-Only values"
+else
+    bad "the three places disagree" "$(flat "$out")"
+fi
+# 赤の確かめ: 1 か所だけから grok を外した写しは、両側の値を挙げて落ちる。
+mkdir -p "$SB/link"
+grep -v '"grok": "grok-sandbox=read-only",' "$CODE" >"$SB/link/code.py"
+grep -v '^| Grok |' "$ADR" >"$SB/link/adr.md"
+sed 's/ | grok$//; s/ | grok-sandbox=read-only>$/>/' "$RULES" >"$SB/link/rules.md"
+# mutate <label> <src> <dst> <sed script>: write the mutant and fail loudly when the sed changed nothing
+# (a mutant that silently equals the source would let a one-sided check pass for the wrong reason).
+mutate() {
+    sed "$4" "$2" >"$3"
+    if cmp -s "$2" "$3"; then
+        bad "mutation did not apply: $1" "sed '$4' left $2 unchanged"
+        return 1
+    fi
+    return 0
+}
+# 起こし方と値の組の変異: 2 文書とも plan に、ADR だけ plan に、code の値だけ plan の値に。
+# shellcheck disable=SC2016  # the backticks are literal Markdown in the table cell
+TO_PLAN='s/^| Grok | `grok -p --sandbox read-only` |/| Grok | `grok -p --permission-mode plan` |/'
+mutate "ADR-008 to plan" "$ADR" "$SB/link/adr-plan.md" "$TO_PLAN"
+mutate "rules to plan" "$RULES" "$SB/link/rules-plan.md" "$TO_PLAN"
+mutate "code value to plan" "$CODE" "$SB/link/code-plan.py" 's/"grok": "grok-sandbox=read-only",/"grok": "grok-permission=plan",/'
+# expect_red <label> <pattern...> -- <code> <adr> <rules>: the mutant must fail and name every pattern.
+expect_red() {
+    local label=$1; shift
+    local patterns=()
+    while [ "$1" != "--" ]; do patterns+=("$1"); shift; done
+    shift
+    local out
+    if out=$(link_check "$1" "$2" "$3" 2>&1); then
+        bad "$label stays green" "$1 $2 $3"
+        return
+    fi
+    local p
+    for p in "${patterns[@]}"; do
+        if ! grep -q -- "$p" <<<"$out"; then
+            bad "$label failed without naming $p" "$(flat "$out")"
+            return
+        fi
+    done
+    ok "$label goes red: $(flat "$out")"
+}
+ROW_PLAN="reader table row 4 ('Grok', '\`grok -p --permission-mode plan\`'"
+expect_red "plan mutant (both documents)" "ADR-008: $ROW_PLAN" "rules: $ROW_PLAN" -- "$CODE" "$SB/link/adr-plan.md" "$SB/link/rules-plan.md"
+expect_red "plan mutant (ADR-008 only)" "ADR-008: $ROW_PLAN" -- "$CODE" "$SB/link/adr-plan.md" "$RULES"
+expect_red "plan mutant (code only)" "grok: code Read-Only 'grok-permission=plan' != pair table 'grok-sandbox=read-only'" \
+    -- "$SB/link/code-plan.py" "$ADR" "$RULES"
+# 読み手の入力（2 回目）: 正式の表を plan にし、その前に元の Grok の行を持つ例の表を置く。例の行を拾って通ってはいけない。
+for doc in ADR RULES; do
+    src=$([ "$doc" = ADR ] && echo "$SB/link/adr-plan.md" || echo "$SB/link/rules-plan.md")
+    {
+        printf '例の表（正式の表ではない）:\n\n| Example | Launch | x |\n| --- | --- | --- |\n'
+        # shellcheck disable=SC2016  # literal Markdown backticks
+        printf '| Grok | `grok -p --sandbox read-only` | x |\n\n'
+        cat "$src"
+    } >"$SB/link/$doc-decoy.md"
+done
+for doc in ADR RULES; do
+    if ! python3 -I - "$SB/link/$doc-decoy.md" <<'CHK'
+import sys
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+decoy = "| Grok | `grok -p --sandbox read-only` | x |"
+begin = next(k for k, ln in enumerate(lines) if ln.startswith("<!-- reader-table:begin"))
+sys.exit(0 if decoy in lines[:begin] else 1)
+CHK
+    then
+        bad "decoy row was not created before the markers" "$SB/link/$doc-decoy.md"
+    fi
+done
+expect_red "decoy example row before the plan tables" "ADR-008: $ROW_PLAN" "rules: $ROW_PLAN" \
+    -- "$CODE" "$SB/link/ADR-decoy.md" "$SB/link/RULES-decoy.md"
+# 読み手の入力（3 回目の 4 つ）: 文書を少し変えて、正式の表を取り違えさせる形。どれも印の中の比べで落ちる。
+# fixture <kind> <src> <dst>: one exact edit per kind; exits non-zero when the edit does not apply.
+fixture() {
+    python3 -I - "$@" <<'FIX'
+import sys
+kind, src, dst = sys.argv[1:4]
+text = open(src, encoding="utf-8").read()
+HEADER = "| ツール | 起こし方 | 可否 |"
+GROK = "| Grok | `grok -p --sandbox read-only` | 可 |"
+CURSOR = "| Cursor | `cursor-agent -p --mode plan` / `cursor-agent -p --mode ask` | 不可 |"
+def once(t, a, b):
+    if t.count(a) != 1:
+        sys.exit(f"fixture {kind}: {a!r} found {t.count(a)} times")
+    return t.replace(a, b)
+if kind == "header-2sp":
+    # the original header, separator and four counted rows, with `x` as the verdict (the reader's exact input)
+    rows = text[text.index(HEADER):text.index(CURSOR)].rstrip("\n").split("\n")
+    original = "\n".join(rows[:2] + [r.replace(" | 可 |", " | x |") for r in rows[2:]])
+    text = once(text, GROK, "| Grok | `grok -p --permission-mode plan` | 可 |")
+    text = once(text, HEADER, "| ツール  | 起こし方 | 可否 |")
+    text += "\n```text\n" + original + "\n```\n"
+elif kind == "row-no-pipe":
+    text = once(text, CURSOR, CURSOR + "\nGrok | `grok -p --permission-mode plan` | 可 |")
+elif kind == "fenced-lookalike":
+    begin = next(ln for ln in text.splitlines() if ln.startswith("<!-- reader-table:begin"))
+    end = "<!-- reader-table:end -->"
+    block = text[text.index(begin):text.index(end) + len(end)]
+    lookalike = "| ツール  | 起こし方 | 可否 |\n| --- | --- | --- |\n| Grok | `grok -p --permission-mode plan` | 可 |"
+    text = once(text, block, "```\n" + block + "\n```\n\n" + lookalike)
+elif kind == "separator":
+    text = once(text, HEADER + "\n| --- | --- | --- |", HEADER + "\n| x | x | x |")
+elif kind == "verdict-elsewhere":
+    text = once(text, GROK, "| Grok | `grok -p --sandbox read-only` | 不可 |")
+    text += "\n| 項目 | 内容 | 可否 |\n| --- | --- | --- |\n| 注記 | x | 可 |\n"
+else:
+    sys.exit(f"unknown fixture {kind}")
+open(dst, "w", encoding="utf-8").write(text)
+FIX
+}
+for kind in header-2sp row-no-pipe separator verdict-elsewhere fenced-lookalike; do
+    fixture "$kind" "$RULES" "$SB/link/rules-$kind.md" || bad "fixture $kind did not apply" "$RULES"
+done
+expect_red "reader input: header with two spaces, original table in a code block" \
+    "rules: reader table line 1 '| ツール  | 起こし方 | 可否 |'" -- "$CODE" "$ADR" "$SB/link/rules-header-2sp.md"
+expect_red "reader input: a row without the leading pipe after Cursor" \
+    "rules: reader table has 8 lines, expected 7" -- "$CODE" "$ADR" "$SB/link/rules-row-no-pipe.md"
+expect_red "reader input: markers and table inside a code fence, a look-alike plan table after it" \
+    "rules: reader-table marker '<!-- reader-table:begin (tes'... is inside a code fence" \
+    "rules: reader-table marker '<!-- reader-table:end -->'... is inside a code fence" \
+    "repeats the reader table header outside the markers" -- "$CODE" "$ADR" "$SB/link/rules-fenced-lookalike.md"
+expect_red "reader input: separator row of x" \
+    "rules: reader table line 2 '| x | x | x |'" -- "$CODE" "$ADR" "$SB/link/rules-separator.md"
+expect_red "reader input: Grok ineligible, an eligible note in another table" \
+    "rules: reader table row 4 ('Grok', '\`grok -p --sandbox read-only\`', '不可')" -- "$CODE" "$ADR" "$SB/link/rules-verdict-elsewhere.md"
+# 読み手の入力（2 回目）: rules の行の頭が「| Grok  |」（空き 2 つ）だと、plan への置き換えは当たらない。黙って通らず、当たらなかった事で落ちる。
+sed 's/^| Grok |/| Grok  |/' "$RULES" >"$SB/link/rules-2sp.md"
+FAIL_BEFORE=$FAIL
+mutate "rules (two spaces) to plan" "$SB/link/rules-2sp.md" "$SB/link/rules-2sp-plan.md" "$TO_PLAN" >/dev/null
+if [ "$FAIL" -eq $((FAIL_BEFORE + 1)) ]; then
+    FAIL=$FAIL_BEFORE
+    ok "a mutation that does not apply (two spaces after Grok) is reported, not passed"
+else
+    bad "a mutation that does not apply was not reported" "rules-2sp"
+fi
+for mutant in "code:$SB/link/code.py:$ADR:$RULES" "ADR-008:$CODE:$SB/link/adr.md:$RULES" "rules:$CODE:$ADR:$SB/link/rules.md"; do
+    IFS=: read -r label c a r <<<"$mutant"
+    if out=$(link_check "$c" "$a" "$r" 2>&1); then
+        bad "mutant without grok in $label stays green" "$c $a $r"
+    elif grep -q "grok" <<<"$out" && grep -q "!=" <<<"$out"; then
+        ok "mutant without grok in $label goes red: $(flat "$out")"
+    else
+        bad "mutant without grok in $label failed for an unexpected reason" "$(flat "$out")"
+    fi
+done
 
 echo ""
 echo "---"
