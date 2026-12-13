@@ -146,7 +146,14 @@ No matcher. 1 hook.
 
 | Hook | Purpose |
 |---|---|
-| `aidd-cc-claude.sh` | H17: register user decisions (for re-ask suppression only), deadlines (`6h以内`, write-once) and the declared denominator (`全47ケース`) |
+| `aidd-cc-claude.sh` | H17: register user decisions, write-once deadlines and the declared denominator. `user_authored_text` excludes notification envelopes, fenced code and `>` quoted lines before deadline matching. Tag-like text inside quotes, fences and backtick code spans does not affect envelope matching. A code fence belongs to the envelope it opens in: a closing-tag line inside it is quoted when the fence closes later, and ends the envelope and the fence when it never does. Decisions, revocations and the denominator read the whole prompt. |
+
+#### Deadline source limits（限界）
+
+- HTML-escaped envelopes are outside the tag-based detection rule.
+- Bracketed headings alone do not identify a notification envelope.
+- A line holding only the closing tag of an open envelope, inside a code fence that closes on a later line, is quoted text and does not end the envelope. Inside a fence that never closes, it ends the envelope and the fence with it.
+- Remaining shape: when an envelope leaves a fence open and then really ends, a code fence the user types afterwards reads as that fence closing, so the user's deadline after it is missed. No deadline is taken from inside the envelope in this shape.
 
 ### Stop
 
