@@ -97,7 +97,7 @@ repo が持つ skill（10）。どれも 90 日の間に 4 エージェントの
 | `gws-workspace` | Google Workspace CLI 操作 | "Google Drive", "Sheets" |
 | `file-organizer` | ディレクトリ整理と重複排除 | "organize my files" |
 
-2026-12-15 に退役（`setup.sh` の `RETIRED_SKILLS` が prune。履歴は git にある）: adk-engineer、agent-orchestrator、brainstorming、bugfix、classify-review、code-reviewer（skill のほう。`code-reviewer` subagent は別物で影響なし）、context7-skills、developer-growth-analysis、gcp-deploy-guardian、modern-architecture、plan、skill-creator、supabase-nextjs-debugger、tdd-workflow、ui-design-system、ux-researcher-designer。
+2026-12-15 に退役（`scripts/slim-skills.py` が `~/.claude/skills` から archive へ移す。履歴は git にある）: adk-engineer、agent-orchestrator、brainstorming、bugfix、classify-review、code-reviewer（skill のほう。`code-reviewer` subagent は別物で影響なし）、context7-skills、developer-growth-analysis、gcp-deploy-guardian、modern-architecture、plan、skill-creator、supabase-nextjs-debugger、tdd-workflow、ui-design-system、ux-researcher-designer。
 
 ## エージェントアーキテクチャ & Codex 委任
 

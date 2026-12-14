@@ -115,9 +115,9 @@ truthful.
 
 ## Skills
 
-- **Repo-owned** (10): `skills/*/SKILL.md` — each has YAML frontmatter + markdown body, following Anthropic progressive-disclosure structure. The 16 retired on 2026-12-15 are listed in `setup.sh` `RETIRED_SKILLS` (pruned from `~/.claude/skills`).
+- **Repo-owned** (10): `skills/*/SKILL.md` — each has YAML frontmatter + markdown body, following Anthropic progressive-disclosure structure. The 16 retired on 2026-12-15 are the `repo-retired` group of `config/skill-slim.json` (archived, not deleted, from `~/.claude/skills`).
 - **Third-party** (installed by `setup.sh`, not vendored): `ctx7@0.3.6`, `gstack` (pinned commit, telemetry off). These are gitignored and live under `~/.claude/skills/` after install.
-- **Skill slim**: `config/skill-slim.json` lists third-party and unmanaged skills no agent used in 90 days; `scripts/slim-skills.py` (dry-run by default, `--apply` from `setup.sh`) moves them out of every agent's skill directory into `~/.claude/skills-archive/<date>/`. `tests/test-skill-slim.sh` pins the three declarations together. Evidence: `docs/audits/2026-12-15-skill-slim/README.md`.
+- **Skill slim**: `config/skill-slim.json` lists, per group and with each group's own target directories, the skills no agent used in 90 days; `scripts/slim-skills.py` (dry-run by default, `--apply` from `setup.sh`) moves them into `~/.claude/skills-archive/<date>/`, skips a target reached through a symlink, and refuses a repo-owned name, a path, a duplicate (any case) or a group without targets. `tests/test-skill-slim.sh` pins the three declarations together. Evidence: `docs/audits/2026-12-15-skill-slim/README.md`.
 
 ## Key directories
 

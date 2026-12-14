@@ -111,7 +111,7 @@ Repo-owned skills (10). Each was used by at least one of the four agents in the 
 | `gws-workspace` | Google Workspace CLI operations | "Google Drive", "Sheets" |
 | `file-organizer` | Directory cleanup and deduplication | "organize my files" |
 
-Retired on 2026-12-15 (pruned by `setup.sh` `RETIRED_SKILLS`, history in git): adk-engineer, agent-orchestrator, brainstorming, bugfix, classify-review, code-reviewer (the skill; the `code-reviewer` subagent is unaffected), context7-skills, developer-growth-analysis, gcp-deploy-guardian, modern-architecture, plan, skill-creator, supabase-nextjs-debugger, tdd-workflow, ui-design-system, ux-researcher-designer.
+Retired on 2026-12-15 (archived from `~/.claude/skills` by `scripts/slim-skills.py`, history in git): adk-engineer, agent-orchestrator, brainstorming, bugfix, classify-review, code-reviewer (the skill; the `code-reviewer` subagent is unaffected), context7-skills, developer-growth-analysis, gcp-deploy-guardian, modern-architecture, plan, skill-creator, supabase-nextjs-debugger, tdd-workflow, ui-design-system, ux-researcher-designer.
 
 ## Agent Architecture & Codex Delegation
 
