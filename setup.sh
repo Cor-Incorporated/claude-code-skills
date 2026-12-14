@@ -288,24 +288,6 @@ RETIRED_SKILLS=(
   senior-fullstack
   changelog-generator
   git-commit-helper
-  # 2026-12-15 skill slim: no invocation by any of the four agents in 90 days
-  # (docs/audits/2026-12-15-skill-slim/README.md; tests/test-skill-slim.sh pins this list).
-  adk-engineer
-  agent-orchestrator
-  brainstorming
-  bugfix
-  classify-review
-  code-reviewer
-  context7-skills
-  developer-growth-analysis
-  gcp-deploy-guardian
-  modern-architecture
-  plan
-  skill-creator
-  supabase-nextjs-debugger
-  tdd-workflow
-  ui-design-system
-  ux-researcher-designer
 )
 if [ -d "$SKILLS_DIR" ]; then
   if [ -d "$REPO_DIR/skills/_unused" ]; then

@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Archive the skills config/skill-slim.json retires, in every agent's skill directory.
+"""Archive the skills config/skill-slim.json retires, each in the directories its group names.
 
 Usage: slim-skills.py [--apply] [--manifest PATH] [--home PATH] [--repo PATH] [--date YYYYMMDD]
 
-Without --apply it only prints what it would move (dry-run). With --apply each listed skill found
-in a target directory (~/.claude/skills, ~/.codex/skills, ...) is moved, never deleted, to
-<archive>/<date>/<target>/<name>; move it back to restore it. Only names the manifest lists are
-touched. A manifest that lists a repo-owned skill (a directory under <repo>/skills) is refused
-(exit 2) before anything moves, so a kept skill cannot be archived by a manifest edit.
+Without --apply it only prints what it would move (dry-run). With --apply each listed skill found in one of
+its group's target directories is moved, never deleted, to <archive>/<date>/<target>/<name>; move it back to
+restore it. Only names the manifest lists are touched, and only in the targets of their own group.
+
+Refused before anything moves (exit 2): a name that is not one plain directory name, a name listed twice
+(case-insensitively), a repo-owned skill (a directory under <repo>/skills, case-insensitively), a group
+without targets. A target directory that is itself a symlink is skipped, so a shared directory elsewhere is
+never emptied through it; the same holds when a directory above it, below the home directory, is a symlink. A move that fails is reported and the rest continue; the run then exits 1 with the
+counts of moved and failed skills.
 """
 
 from __future__ import annotations
@@ -16,21 +20,60 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
 
+NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 
-def load(manifest: Path) -> tuple[list[str], str, list[str]]:
+
+class Refused(Exception):
+    pass
+
+
+def load(manifest: Path, repo: Path) -> tuple[str, list[tuple[str, str, list[str]]]]:
     data = json.loads(manifest.read_text(encoding="utf-8"))
-    names: list[str] = []
-    for group in data["retire"].values():
-        names.extend(group["names"])
-    return data["targets"], data["archive"], names
+    groups: list[tuple[str, str, list[str]]] = []
+    seen: dict[str, str] = {}
+    owned = {p.name.lower() for p in (repo / "skills").iterdir() if p.is_dir()} if (repo / "skills").is_dir() else set()
+    for group, body in data["retire"].items():
+        targets = body.get("targets") or []
+        if not targets:
+            raise Refused(f"group {group} has no targets")
+        for name in body["names"]:
+            if not NAME.match(name) or name in (".", ".."):
+                raise Refused(f"{name!r} in group {group} is not one plain directory name")
+            key = name.lower()
+            if key in seen:
+                raise Refused(f"{name} is listed twice (groups {seen[key]} and {group}, case-insensitively)")
+            seen[key] = group
+            if key in owned:
+                raise Refused(
+                    f"{name} (group {group}) is a repo-owned skill under {repo / 'skills'}; "
+                    "a kept skill cannot be archived by a manifest edit"
+                )
+        for target in targets:
+            groups.append((group, target, list(body["names"])))
+    return data["archive"], groups
 
 
 def expand(path: str, home: Path) -> Path:
     return home / path[2:] if path.startswith("~/") else Path(path)
+
+
+def linked_part(base: Path, home: Path) -> Path | None:
+    """The first path component from home down to base that is a symlink, if any."""
+    try:
+        parts = base.relative_to(home).parts
+    except ValueError:
+        return base if base.is_symlink() else None
+    current = home
+    for part in parts:
+        current = current / part
+        if current.is_symlink():
+            return current
+    return None
 
 
 def label(target: str) -> str:
@@ -58,43 +101,46 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--date", default=dt.date.today().strftime("%Y%m%d"))
     args = ap.parse_args(argv)
 
-    targets, archive, names = load(args.manifest)
-    duplicates = sorted({n for n in names if names.count(n) > 1})
-    if duplicates:
-        print(f"refused: {args.manifest} lists these names more than once: {', '.join(duplicates)}", file=sys.stderr)
-        return 2
-    owned = sorted(n for n in names if (args.repo / "skills" / n).is_dir())
-    if owned:
-        print(
-            f"refused: {args.manifest} retires repo-owned skills {', '.join(owned)} "
-            f"(present under {args.repo / 'skills'}); retire those through setup.sh RETIRED_SKILLS instead",
-            file=sys.stderr,
-        )
+    try:
+        archive, groups = load(args.manifest, args.repo)
+    except Refused as exc:
+        print(f"refused: {args.manifest}: {exc}", file=sys.stderr)
         return 2
 
     root = expand(archive, args.home) / args.date
-    moved = 0
-    touched = 0
-    for target in targets:
+    moved = failed = 0
+    touched: set[str] = set()
+    for group, target, names in groups:
         base = expand(target, args.home)
+        link = linked_part(base, args.home)
+        if link is not None:
+            print(f"skipped {base}: {link} is a symlink ({os.readlink(link)})")
+            continue
         if not base.is_dir():
             continue
-        hits = [n for n in names if (base / n).exists() or (base / n).is_symlink()]
-        if hits:
-            touched += 1
-        for name in hits:
+        for name in names:
             source = base / name
+            if not source.exists() and not source.is_symlink():
+                continue
+            touched.add(target)
             dest = free(root / label(target) / name)
-            if args.apply:
+            if not args.apply:
+                print(f"would archive {source} -> {dest}")
+                moved += 1
+                continue
+            try:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(os.fspath(source), os.fspath(dest))
-                print(f"archived {source} -> {dest}")
-            else:
-                print(f"would archive {source} -> {dest}")
+            except OSError as exc:
+                print(f"failed {source}: {exc}", file=sys.stderr)
+                failed += 1
+                continue
+            print(f"archived {source} -> {dest}")
             moved += 1
     mode = "applied" if args.apply else "dry-run"
-    print(f"{moved} skills {'archived' if args.apply else 'to archive'} from {touched} directories ({mode})")
-    return 0
+    verb = "archived" if args.apply else "to archive"
+    print(f"{moved} skills {verb} from {len(touched)} directories, {failed} failed ({mode})")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

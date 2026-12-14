@@ -1,43 +1,157 @@
 {
-  "$comment": "Skills retired by the 2026-12-15 slim (docs/audits/2026-12-15-skill-slim/README.md). Each name had zero invocations in all four agents' logs (Claude Code Skill tool, Codex and Cursor SKILL.md reads by the model, OpenCode skill tool) in the window. scripts/slim-skills.py moves a listed skill out of every target directory into an archive; it never deletes, and refuses a name that is a repo-owned skill under skills/. Repo-owned skills retired at the same time are pruned by setup.sh (RETIRED_SKILLS), not listed here.",
-  "window": { "from": "2026-09-16", "to": "2026-12-15" },
-  "targets": ["~/.claude/skills", "~/.codex/skills", "~/.config/opencode/skills", "~/.agents/skills", "~/.cursor/skills"],
+  "$comment": "Skills retired by the 2026-12-15 slim (docs/audits/2026-12-15-skill-slim/README.md). Each name had zero invocations in all four agents' logs (Claude Code Skill tool, Codex and Cursor SKILL.md reads by the model, OpenCode skill tool) in the window. scripts/slim-skills.py moves a listed skill out of its own group's target directories into the archive; it never deletes, and refuses a name that is a repo-owned skill under skills/ (case-insensitively).",
+  "window": {
+    "from": "2026-09-16",
+    "to": "2026-12-15"
+  },
   "archive": "~/.claude/skills-archive",
   "retire": {
+    "repo-retired": {
+      "source": "this repository's skills/ until 2026-12-15; archived instead of deleted so a local edit to a deployed copy survives",
+      "targets": [
+        "~/.claude/skills"
+      ],
+      "names": [
+        "adk-engineer",
+        "agent-orchestrator",
+        "brainstorming",
+        "bugfix",
+        "classify-review",
+        "code-reviewer",
+        "context7-skills",
+        "developer-growth-analysis",
+        "gcp-deploy-guardian",
+        "modern-architecture",
+        "plan",
+        "skill-creator",
+        "supabase-nextjs-debugger",
+        "tdd-workflow",
+        "ui-design-system",
+        "ux-researcher-designer"
+      ]
+    },
     "gstack": {
       "source": "garrytan/gstack, installed by setup.sh; kept: gstack, _gstack-command, gstack-upgrade, browse, make-pdf, office-hours, ship (used or needed to run the used ones)",
+      "targets": [
+        "~/.claude/skills"
+      ],
       "names": [
-        "autoplan", "benchmark", "benchmark-models", "canary", "careful", "codex", "connect-chrome", "context-restore",
-        "context-save", "cso", "design-consultation", "design-html", "design-review", "design-shotgun",
-        "deslop-shared-libs", "devex-review", "diagram", "document-generate", "document-release", "freeze", "guard",
-        "health", "investigate", "ios-clean", "ios-design-review", "ios-fix", "ios-qa", "ios-sync", "land-and-deploy",
-        "landing-report", "learn", "open-gstack-browser", "pair-agent", "plan-ceo-review", "plan-design-review",
-        "plan-devex-review", "plan-eng-review", "plan-tune", "qa", "qa-only", "retro", "review", "scrape",
-        "setup-browser-cookies", "setup-deploy", "setup-gbrain", "skillify", "spec", "sync-gbrain", "test-audit",
+        "autoplan",
+        "benchmark",
+        "benchmark-models",
+        "canary",
+        "careful",
+        "codex",
+        "connect-chrome",
+        "context-restore",
+        "context-save",
+        "cso",
+        "design-consultation",
+        "design-html",
+        "design-review",
+        "design-shotgun",
+        "deslop-shared-libs",
+        "devex-review",
+        "diagram",
+        "document-generate",
+        "document-release",
+        "freeze",
+        "guard",
+        "health",
+        "investigate",
+        "ios-clean",
+        "ios-design-review",
+        "ios-fix",
+        "ios-qa",
+        "ios-sync",
+        "land-and-deploy",
+        "landing-report",
+        "learn",
+        "open-gstack-browser",
+        "pair-agent",
+        "plan-ceo-review",
+        "plan-design-review",
+        "plan-devex-review",
+        "plan-eng-review",
+        "plan-tune",
+        "qa",
+        "qa-only",
+        "retro",
+        "review",
+        "scrape",
+        "setup-browser-cookies",
+        "setup-deploy",
+        "setup-gbrain",
+        "skillify",
+        "spec",
+        "sync-gbrain",
+        "test-audit",
         "unfreeze"
       ]
     },
     "cloudflare": {
       "source": "cloudflare skills (npx skills), copied into the Claude, Codex, OpenCode and ~/.agents directories; kept: cloudflare, wrangler, workers-best-practices, durable-objects",
+      "targets": [
+        "~/.claude/skills",
+        "~/.codex/skills",
+        "~/.config/opencode/skills",
+        "~/.agents/skills"
+      ],
       "names": [
-        "agents-sdk", "basin", "cf-cli", "cloudflare-email-service", "cloudflare-one", "cloudflare-one-migrations",
-        "gateway-workers", "k2", "nextjs-on-cloudflare", "sandbox-migrate-to-next", "sandbox-next", "sandbox-stable",
-        "turnstile-spin", "web-perf", "workers-profiling"
+        "agents-sdk",
+        "basin",
+        "cf-cli",
+        "cloudflare-email-service",
+        "cloudflare-one",
+        "cloudflare-one-migrations",
+        "gateway-workers",
+        "k2",
+        "nextjs-on-cloudflare",
+        "sandbox-migrate-to-next",
+        "sandbox-next",
+        "sandbox-stable",
+        "turnstile-spin",
+        "web-perf",
+        "workers-profiling"
       ]
     },
     "unmanaged": {
       "source": "copies no repository manages (no history in this repo); kept: tdd, e2e, git-conventions (used by OpenCode subagents on 2026-09-30)",
-      "names": ["blog", "build-fix", "dev-guidelines", "docs-sync", "pr-review", "refactor-clean", "wave-report"]
+      "targets": [
+        "~/.claude/skills"
+      ],
+      "names": [
+        "blog",
+        "build-fix",
+        "dev-guidelines",
+        "docs-sync",
+        "pr-review",
+        "refactor-clean",
+        "wave-report"
+      ]
     },
     "uipro": {
       "source": "uipro-cli (ui-ux-pro-max), no longer installed by setup.sh",
-      "names": ["ui-ux-pro-max"]
+      "targets": [
+        "~/.claude/skills"
+      ],
+      "names": [
+        "ui-ux-pro-max"
+      ]
     },
     "cursor-gcp": {
       "source": "Google Cloud skills in ~/.cursor/skills",
+      "targets": [
+        "~/.cursor/skills"
+      ],
       "names": [
-        "cloud-databases-onboarding", "discover-assets", "gcp-pipeline-provisioning", "gcp-spark-observability",
-        "gcp-spark-troubleshooting", "managed-mlflow-cli", "managed-mlflow-notebook"
+        "cloud-databases-onboarding",
+        "discover-assets",
+        "gcp-pipeline-provisioning",
+        "gcp-spark-observability",
+        "gcp-spark-troubleshooting",
+        "managed-mlflow-cli",
+        "managed-mlflow-notebook"
       ]
     }
   }

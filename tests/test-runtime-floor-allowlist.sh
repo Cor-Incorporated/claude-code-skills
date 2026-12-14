@@ -114,6 +114,16 @@ l4 "marketplace rename is refused" '{"harness@old":true}' '{"harness@new":true}'
 l4 "catalog: rust-lsp missing while swift-lsp (same catalog) is live only warns" '{"rust-lsp@o":true}' '{"swift-lsp@o":true}' 0 "warning"
 l4 "catalog: same marketplace, unrelated plugin only warns" '{"github@o":true}' '{"swift-lsp@o":true}' 0 "warning"
 l4 "a live plugin the repo leaves off only warns" '{"git@o":true}' '{"git@o":true,"gopls-lsp@o":true}' 0 "turns off gopls-lsp@o"
+# 2026-12-15 (codex review of #513): a plugin the repo sets to false is off on purpose. With it the only installed
+# plugin of its marketplace, and another plugin of that marketplace enabled but not installed, the rename rule used to
+# refuse setup; an explicit false must not be read as drift. Leaving the id out entirely still refuses (rows above).
+j inst1 '{"plugins":{"code-review@p":[{}]}}'
+j repo '{"enabledPlugins":{"code-review@p":false,"feature-dev@p":true}}'; j live '{"enabledPlugins":{"code-review@p":true}}'
+out="$(python3 "$C" "$SB/repo.json" "$SB/inst1.json" "$SB/live.json")"; rc=$?
+[[ $rc -eq 0 && "$out" == *"code-review@p is switched off deliberately"* ]] && ok "L4 an explicit false in settings.json is a deliberate off, not a rename (rc=$rc)" || bad "L4 deliberate off" "rc=$rc $out"
+j repo '{"enabledPlugins":{"feature-dev@p":true}}'
+out="$(python3 "$C" "$SB/repo.json" "$SB/inst1.json" "$SB/live.json")"; rc=$?
+[[ $rc -eq 1 ]] && ok "L4 the same layout without the explicit false is still refused (rc=$rc)" || bad "L4 implicit off" "rc=$rc $out"
 j repo '{"enabledPlugins":{"claude-code-harness@m":true}}'
 out="$(python3 "$C" "$SB/repo.json" "$SB/inst.json")"; rc=$?
 [[ $rc -eq 0 && "$out" == *warning* ]] && ok "L4 no live settings (fresh machine) only warns" || bad "L4 no live" "rc=$rc $out"
