@@ -115,9 +115,9 @@ truthful.
 
 ## Skills
 
-- **Repo-owned** (25): `skills/*/SKILL.md` — each has YAML frontmatter + markdown body, following Anthropic progressive-disclosure structure.
-- **Third-party** (installed by `setup.sh`, not vendored): `ctx7@0.3.6`, `gstack` (pinned commit, telemetry off), `uipro-cli@2.2.3`. These are gitignored and live under `~/.claude/skills/` after install.
-- gstack installs ~20 additional skills (browse, qa, ship, retro, etc.) listed in `.gitignore` under `skills/<name>/`.
+- **Repo-owned** (10): `skills/*/SKILL.md` — each has YAML frontmatter + markdown body, following Anthropic progressive-disclosure structure. The 16 retired on 2026-12-15 are listed in `setup.sh` `RETIRED_SKILLS` (pruned from `~/.claude/skills`).
+- **Third-party** (installed by `setup.sh`, not vendored): `ctx7@0.3.6`, `gstack` (pinned commit, telemetry off). These are gitignored and live under `~/.claude/skills/` after install.
+- **Skill slim**: `config/skill-slim.json` lists third-party and unmanaged skills no agent used in 90 days; `scripts/slim-skills.py` (dry-run by default, `--apply` from `setup.sh`) moves them out of every agent's skill directory into `~/.claude/skills-archive/<date>/`. `tests/test-skill-slim.sh` pins the three declarations together. Evidence: `docs/audits/2026-12-15-skill-slim/README.md`.
 
 ## Key directories
 

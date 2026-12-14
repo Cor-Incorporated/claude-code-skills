@@ -86,72 +86,32 @@ See [docs/references/](docs/references/) for details.
 
 ## Third-Party Dependencies
 
-This configuration integrates with the following third-party skill frameworks. They are **not bundled** in this repository — `setup.sh` installs them automatically.
+This configuration integrates with the following third-party skill framework. It is **not bundled** in this repository — `setup.sh` installs it, then archives the parts no agent used (`config/skill-slim.json`, see the 2026-12-15 audit below).
 
-| Package | Author | License | Purpose | Install |
-|---------|--------|---------|---------|---------|
-| [gstack](https://github.com/garrytan/gstack) | Garry Tan (YC) | MIT | Think/Plan phase skills: /office-hours, /plan-ceo-review, /plan-eng-review, /plan-design-review, /retro + QA/browse tools | `git clone` + `./setup` |
-| [ui-ux-pro-max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) | nextlevelbuilder | Open Source | UI/UX design intelligence: 67 styles, 96 palettes, 57 font pairings, 13 tech stacks | `npm install -g uipro-cli` + `uipro init --ai claude` |
+| Package | Author | License | Kept skills | Install |
+|---------|--------|---------|-------------|---------|
+| [gstack](https://github.com/garrytan/gstack) | Garry Tan (YC) | MIT | `/browse`, `/make-pdf`, `/office-hours`, `/ship` (+ `gstack`, `gstack-upgrade`) | `git clone` + `./setup` |
 
-### Hybrid Architecture
-
-```
-Think → Plan (gstack)
-  /office-hours → /plan-ceo-review → /plan-eng-review → /plan-design-review
-
-Build → Review → Ship (custom skills + hooks)
-  code-reviewer, review-loop, e2e, bugfix + 17 hook scripts
-
-Reflect (gstack)
-  /retro
-```
+`ui-ux-pro-max` (uipro-cli) is no longer installed. The 2026-12-15 skill slim ([docs/audits/2026-12-15-skill-slim/](docs/audits/2026-12-15-skill-slim/README.md)) counted 90 days of real invocations in Claude Code, Codex, Cursor and OpenCode and retired every skill none of them used. `scripts/slim-skills.py` moves (never deletes) those third-party skills from each agent's skill directory into `~/.claude/skills-archive/<date>/`; move one back to restore it.
 
 ## Skills Inventory
 
-### Development Workflow
+Repo-owned skills (10). Each was used by at least one of the four agents in the 90-day window.
+
 | Skill | Purpose | Trigger |
 |-------|---------|---------|
-| `code-reviewer` | PR review with OWASP security checks | "review this PR", "code review" |
-| `codex-review` | Codex CLI review on explicit request (parallel experts via `codex exec`). Second-reader eligibility follows ADR-008. | "Codex レビュー", "Codex の意見" |
-| `classify-review` | AI-based PR review severity re-classification (false positive filter) | /classify-review [PR#] |
+| `handover` | Agent-to-agent handover documents (contract fields, stop conditions) | "ハンドオーバー作って", "引き継ぎ文書" |
+| `repo-clean` | Dry-run-first cleanup of merged worktrees and branches | "worktree整理して", "ブランチ掃除" |
 | `review-loop` | CI green + review LGTM auto-loop | /review-loop |
-| `bugfix` | Root cause analysis + fix all instances | /bugfix [description] |
-| `tdd-workflow` | RED-GREEN-REFACTOR cycle enforcement | "write tests first", "TDD" |
+| `codex-review` | Codex CLI review on explicit request. Second-reader eligibility follows ADR-008. | "Codex レビュー", "Codex の意見" |
 | `test-falsify` | Verify tests actually detect declared bugs | /test-falsify |
-| `git-commit-helper` | Conventional commit message generation | "commit this" |
-| `changelog-generator` | User-friendly release notes from git history | "create changelog" |
-
-### Architecture & Design
-| Skill | Purpose | Trigger |
-|-------|---------|---------|
-| `modern-architecture` | DDD + Clean Architecture + CQRS patterns | "clean architecture", "DDD" |
-| `senior-architect` | System design with architecture diagrams | "design the system" |
-| `senior-frontend` | React/Next.js/Tailwind development | "create component" |
-| `senior-backend` | Python/Node.js/Go backend development | "design an API" |
-| `senior-fullstack` | Full-stack scaffolding and patterns | "scaffold a new project" |
-| `ui-skills` | Tailwind CSS constraints and accessibility | "review this component" |
-| `ui-design-system` | Design token generation | "generate design tokens" |
-
-### DevOps & Infrastructure
-| Skill | Purpose | Trigger |
-|-------|---------|---------|
-| `gcp-deploy-guardian` | GCP deployment failure prevention | docker build, gcloud deploy |
-| `supabase-nextjs-debugger` | Supabase + Next.js bug diagnosis | "Vercel 404", "RLS error" |
 | `security-review` | OWASP Top 10 vulnerability audit | "security review" |
-
-### Productivity
-| Skill | Purpose | Trigger |
-|-------|---------|---------|
-| `agent-orchestrator` | Multi-agent team composition | 3+ parallel tasks |
-| `skill-creator` | Interactive skill creation guide | "create a skill" |
-| `brainstorming` | Pre-implementation idea exploration | "brainstorm", "let's think through" |
-| `file-organizer` | Directory cleanup and deduplication | "organize my files" |
-| `developer-growth-analysis` | Coding pattern analysis + Slack report | "analyze my growth" |
-| `adk-engineer` | Google ADK agent implementation | "ADK agent" |
-| `ux-researcher-designer` | Persona generation, journey mapping | "create persona" |
+| `ui-skills` | Tailwind CSS constraints and accessibility | "review this component" |
+| `slack-draft` | Slack drafts the user sends, checked in the Slack screen (files by Drive URL) | "Slackの下書き", "draft a Slack message" |
 | `gws-workspace` | Google Workspace CLI operations | "Google Drive", "Sheets" |
-| `context7-skills` | Context7 CLI skill management | "search skills", "ctx7" |
-| `slack-draft` | Slack drafts the user sends, checked in the Slack screen (files by Drive URL, no "attached") | "Slackの下書き", "draft a Slack message" |
+| `file-organizer` | Directory cleanup and deduplication | "organize my files" |
+
+Retired on 2026-12-15 (pruned by `setup.sh` `RETIRED_SKILLS`, history in git): adk-engineer, agent-orchestrator, brainstorming, bugfix, classify-review, code-reviewer (the skill; the `code-reviewer` subagent is unaffected), context7-skills, developer-growth-analysis, gcp-deploy-guardian, modern-architecture, plan, skill-creator, supabase-nextjs-debugger, tdd-workflow, ui-design-system, ux-researcher-designer.
 
 ## Agent Architecture & Codex Delegation
 
