@@ -366,21 +366,13 @@ else
   echo "  ↻ gstack (already installed, run /gstack-upgrade to update)"
 fi
 
-# ui-ux-pro-max
-if ! command -v uipro &>/dev/null; then
-  echo "  + ui-ux-pro-max (installing via npm)..."
-  npm install -g uipro-cli@2.2.3
-  cd "$HOME/.claude" && uipro init --ai claude
-  # Fix nested directory if created
-  if [ -d "$HOME/.claude/.claude/skills/ui-ux-pro-max" ]; then
-    cp -r "$HOME/.claude/.claude/skills/ui-ux-pro-max" "$SKILLS_DIR/ui-ux-pro-max"
-    rm -rf "$HOME/.claude/.claude"
-  fi
-  cd "$REPO_DIR"
-  echo "  ✅ ui-ux-pro-max installed"
-else
-  echo "  ↻ ui-ux-pro-max (already installed)"
-fi
+# ui-ux-pro-max (uipro-cli) is no longer installed: no agent invoked it in 90 days (2026-12-15 skill slim).
+
+# Skill slim (2026-12-15): archive, never delete, the third-party skills config/skill-slim.json retires in every
+# agent's skill directory. Runs after gstack so a reinstall or /gstack-upgrade is slimmed again. A failure is
+# reported and never stops setup.sh.
+python3 -I "$REPO_DIR/scripts/slim-skills.py" --apply | sed 's/^/  /' \
+  || echo "  ! skill slim not applied (rc=$?); run python3 scripts/slim-skills.py to see why" >&2
 
 # Ensure provider profile directory exists (secrets stay local, never in repo settings.json)
 echo ""
