@@ -72,72 +72,32 @@ claude-code-skills/
 
 ## サードパーティ依存
 
-以下のサードパーティスキルフレームワークと連携します。このリポジトリには**同梱されていません** — `setup.sh` が自動インストールします。
+以下のサードパーティスキルフレームワークと連携します。このリポジトリには**同梱されていません** — `setup.sh` がインストールし、どのエージェントも使わなかった部分を archive へ移します（`config/skill-slim.json`、下の 2026-12-15 の監査）。
 
-| パッケージ | 作者 | ライセンス | 用途 | インストール |
-|-----------|------|----------|------|------------|
-| [gstack](https://github.com/garrytan/gstack) | Garry Tan (YC CEO) | MIT | Think/Plan フェーズ: /office-hours, /plan-ceo-review, /plan-eng-review, /plan-design-review, /retro + QA/ブラウザツール | `git clone` + `./setup` |
-| [ui-ux-pro-max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) | nextlevelbuilder | Open Source | UI/UX デザインインテリジェンス: 67 スタイル, 96 パレット, 57 フォントペアリング, 13 テックスタック | `npm install -g uipro-cli` + `uipro init --ai claude` |
+| パッケージ | 作者 | ライセンス | 残す skill | インストール |
+|-----------|------|----------|-----------|------------|
+| [gstack](https://github.com/garrytan/gstack) | Garry Tan (YC CEO) | MIT | `/browse`、`/make-pdf`、`/office-hours`、`/ship`（と `gstack`、`gstack-upgrade`） | `git clone` + `./setup` |
 
-### ハイブリッドアーキテクチャ
-
-```
-Think → Plan (gstack)
-  /office-hours → /plan-ceo-review → /plan-eng-review → /plan-design-review
-
-Build → Review → Ship (カスタムスキル + hooks)
-  code-reviewer, review-loop, e2e, bugfix + 17 hook スクリプト
-
-Reflect (gstack)
-  /retro
-```
+`ui-ux-pro-max`（uipro-cli）はもう入れません。2026-12-15 の skill スリム化（[docs/audits/2026-12-15-skill-slim/](docs/audits/2026-12-15-skill-slim/README.md)）で Claude Code・Codex・Cursor・OpenCode の 90 日の実際の呼び出しを数え、どれも使わなかった skill を退役させました。`scripts/slim-skills.py` は第三者の退役 skill を各エージェントの skill 置き場から `~/.claude/skills-archive/<日付>/` へ移します（削除しない）。戻すときは移し返します。
 
 ## スキル一覧
 
-### 開発ワークフロー
+repo が持つ skill（10）。どれも 90 日の間に 4 エージェントのどれかが使いました。
+
 | スキル | 機能 | トリガー |
 |-------|------|---------|
-| `code-reviewer` | OWASP セキュリティチェック付き PR レビュー | "review this PR", "code review" |
-| `codex-review` | Codex CLI レビュー（明示的に Codex を求められたときだけ。`codex exec` 並列エキスパート）。第二読者として数える条件は ADR-008 に従う。 | "Codex レビュー", "Codex の意見" |
-| `classify-review` | AI による PR レビュー severity 再分類（偽陽性フィルター） | /classify-review [PR番号] |
+| `handover` | エージェント間の引き継ぎ文書（契約欄・停止条件） | "ハンドオーバー作って", "引き継ぎ文書" |
+| `repo-clean` | マージ済み worktree・ブランチの dry-run 先行の掃除 | "worktree整理して", "ブランチ掃除" |
 | `review-loop` | CI グリーン + レビュー LGTM まで自動ループ | /review-loop |
-| `bugfix` | 根本原因分析 + 全インスタンス修正 | /bugfix [説明] |
-| `tdd-workflow` | RED-GREEN-REFACTOR サイクル強制 | "write tests first", "TDD" |
+| `codex-review` | Codex CLI レビュー（明示的に Codex を求められたときだけ）。第二読者として数える条件は ADR-008 に従う。 | "Codex レビュー", "Codex の意見" |
 | `test-falsify` | テストが宣言されたバグを実際に検出するか検証 | /test-falsify |
-| `git-commit-helper` | Conventional Commit メッセージ生成 | "commit this" |
-| `changelog-generator` | Git 履歴からユーザー向けリリースノート生成 | "create changelog" |
-
-### アーキテクチャ & デザイン
-| スキル | 機能 | トリガー |
-|-------|------|---------|
-| `modern-architecture` | DDD + Clean Architecture + CQRS パターン | "clean architecture", "DDD" |
-| `senior-architect` | アーキテクチャ図付きシステム設計 | "design the system" |
-| `senior-frontend` | React/Next.js/Tailwind 開発 | "create component" |
-| `senior-backend` | Python/Node.js/Go バックエンド開発 | "design an API" |
-| `senior-fullstack` | フルスタックスキャフォールディング | "scaffold a new project" |
-| `ui-skills` | Tailwind CSS 制約とアクセシビリティ | "review this component" |
-| `ui-design-system` | デザイントークン生成 | "generate design tokens" |
-
-### DevOps & インフラ
-| スキル | 機能 | トリガー |
-|-------|------|---------|
-| `gcp-deploy-guardian` | GCP デプロイ失敗防止 | docker build, gcloud deploy |
-| `supabase-nextjs-debugger` | Supabase + Next.js バグ診断 | "Vercel 404", "RLS error" |
 | `security-review` | OWASP Top 10 脆弱性監査 | "security review" |
-
-### 生産性
-| スキル | 機能 | トリガー |
-|-------|------|---------|
-| `agent-orchestrator` | マルチエージェントチーム構成 | 3+ 並列タスク |
-| `skill-creator` | インタラクティブなスキル作成ガイド | "create a skill" |
-| `brainstorming` | 実装前のアイデア探索 | "brainstorm", "let's think through" |
-| `file-organizer` | ディレクトリ整理と重複排除 | "organize my files" |
-| `developer-growth-analysis` | コーディングパターン分析 + Slack レポート | "analyze my growth" |
-| `adk-engineer` | Google ADK エージェント実装 | "ADK agent" |
-| `ux-researcher-designer` | ペルソナ生成、ジャーニーマッピング | "create persona" |
-| `gws-workspace` | Google Workspace CLI 操作 | "Google Drive", "Sheets" |
-| `context7-skills` | Context7 CLI スキル管理 | "search skills", "ctx7" |
+| `ui-skills` | Tailwind CSS 制約とアクセシビリティ | "review this component" |
 | `slack-draft` | Slack の下書きを作り、入力欄を画面で確かめる（ファイルは Drive の URL で渡す） | "Slackの下書き", "下書きを作り直して" |
+| `gws-workspace` | Google Workspace CLI 操作 | "Google Drive", "Sheets" |
+| `file-organizer` | ディレクトリ整理と重複排除 | "organize my files" |
+
+2026-12-15 に退役（`scripts/slim-skills.py` が `~/.claude/skills` から archive へ移す。履歴は git にある）: adk-engineer、agent-orchestrator、brainstorming、bugfix、classify-review、code-reviewer（skill のほう。`code-reviewer` subagent は別物で影響なし）、context7-skills、developer-growth-analysis、gcp-deploy-guardian、modern-architecture、plan、skill-creator、supabase-nextjs-debugger、tdd-workflow、ui-design-system、ux-researcher-designer。
 
 ## エージェントアーキテクチャ & Codex 委任
 

@@ -28,6 +28,12 @@ def enabled_ids(path: str) -> list[str]:
     return [k for k, v in data.items() if v] if isinstance(data, dict) else []
 
 
+def disabled_ids(path: str) -> set[str]:
+    """Ids the repo settings.json lists with false: switched off on purpose, never a rename."""
+    data = json.load(open(path)).get("enabledPlugins", {})
+    return {k for k, v in data.items() if v is False} if isinstance(data, dict) else set()
+
+
 def split(pid: str) -> tuple[str, str]:
     name, _, market = pid.partition("@")
     return name, market
@@ -39,6 +45,7 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         repo = enabled_ids(argv[1])
+        deliberate = disabled_ids(argv[1])
     except (OSError, ValueError, AttributeError) as exc:
         print(f"plugin-ids: cannot read {argv[1]}: {exc}")
         return 1
@@ -58,7 +65,9 @@ def main(argv: list[str]) -> int:
             )
 
     missing = [p for p in repo if p not in installed]
-    turned_off = [p for p in live if p in installed and p not in repo]
+    turned_off = [p for p in live if p in installed and p not in repo and p not in deliberate]
+    for pid in sorted(p for p in live if p in deliberate):
+        print(f"plugin-ids: {pid} is switched off deliberately (false in settings.json)")
     per_market: dict[str, int] = {}
     for p in installed:
         per_market[split(p)[1]] = per_market.get(split(p)[1], 0) + 1

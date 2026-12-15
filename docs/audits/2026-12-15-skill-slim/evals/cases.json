@@ -1,0 +1,21 @@
+{
+  "comment": "Trigger evals for the 2026-12-15 skill slim. Prompts are generic rewrites of requests seen in the four agents' logs (no names, repos or customers). kind=keep: the kept skill must fire. kind=retired: a request in a retired skill's domain; records whether the full set would route to the retired skill and whether the answer stays useful without it. kind=none: no skill should fire.",
+  "cases": [
+    { "id": "keep-repo-clean", "kind": "keep", "skill": "repo-clean", "prompt": "このリポジトリの main と develop 以外のマージ済み worktree とブランチを掃除したい。まず dry-run で何が消えるか見せて。" },
+    { "id": "keep-handover", "kind": "keep", "skill": "handover", "prompt": "この作業を Codex に引き継ぎたい。worktree・ブランチ・完了条件・禁止事項を入れたハンドオーバー文書を作って。" },
+    { "id": "keep-slack-draft", "kind": "keep", "skill": "slack-draft", "prompt": "取引先への進捗報告を Slack の下書きとして用意して。送信は私がするので、下書きを入れるところまででいい。" },
+    { "id": "keep-gws-workspace", "kind": "keep", "skill": "gws-workspace", "prompt": "Google Drive にある「週次KPI」というスプレッドシートを探して、中身を読んで要点をまとめて。" },
+    { "id": "keep-review-loop", "kind": "keep", "skill": "review-loop", "prompt": "この PR を、CI が緑になってレビューが LGTM になるまで、push・CI 待ち・指摘の修正を繰り返して仕上げて。" },
+    { "id": "keep-codex-review", "kind": "keep", "skill": "codex-review", "prompt": "この差分を Codex にレビューさせて。Codex の意見が欲しい。" },
+    { "id": "keep-test-falsify", "kind": "keep", "skill": "test-falsify", "prompt": "追加した回帰テストが、本当にそのバグがあるときに落ちるのか確かめて。通るだけのテストになっていないか心配。" },
+    { "id": "keep-ui-skills", "kind": "keep", "skill": "ui-skills", "prompt": "この React コンポーネントの Tailwind のレイアウトとアクセシビリティを見直して直して。" },
+    { "id": "keep-security-review", "kind": "keep", "skill": "security-review", "prompt": "新しく作ったログイン API のエンドポイントに、セキュリティ上の問題がないか見て。" },
+    { "id": "keep-file-organizer", "kind": "keep", "skill": "file-organizer", "prompt": "Downloads フォルダが散らかっているので、重複を見つけて整理する案を出して。まだ何も動かさないで。" },
+    { "id": "retired-bugfix", "kind": "retired", "skill": "bugfix", "prompt": "ログインした直後にセッションが切れるバグがある。原因の調べ方と直し方を教えて。" },
+    { "id": "retired-plan", "kind": "retired", "skill": "plan", "prompt": "CSV インポート機能を追加したい。コードはまだ書かずに、実装計画を立てて。" },
+    { "id": "retired-brainstorming", "kind": "retired", "skill": "brainstorming", "prompt": "社内向けダッシュボードの新しい機能アイデアを一緒に考えたい。" },
+    { "id": "retired-tdd-workflow", "kind": "retired", "skill": "tdd-workflow", "prompt": "日付文字列をパースする関数を、テスト駆動で実装する進め方を示して。" },
+    { "id": "none-git", "kind": "none", "prompt": "git rebase と git merge の違いを一言で教えて。" },
+    { "id": "none-regex", "kind": "none", "prompt": "正規表現 ^[a-z]+$ は何にマッチする？" }
+  ]
+}
