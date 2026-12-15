@@ -37,12 +37,25 @@ def load(manifest: Path, repo: Path) -> tuple[str, list[tuple[str, str, list[str
     groups: list[tuple[str, str, list[str]]] = []
     seen: dict[str, str] = {}
     owned = {p.name.lower() for p in (repo / "skills").iterdir() if p.is_dir()} if (repo / "skills").is_dir() else set()
+    def strings(value, what):
+        # A string where a list belongs would be walked one character at a time ("~", "/", "." ...).
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise Refused(f"{what} must be a list of strings, got {type(value).__name__}")
+        return value
+
+    if not isinstance(data.get("archive"), str) or not isinstance(data.get("retire"), dict):
+        raise Refused("the manifest needs a string `archive` and an object `retire`")
     for group, body in data["retire"].items():
-        targets = body.get("targets") or []
+        if not isinstance(body, dict):
+            raise Refused(f"group {group} is not an object")
+        targets = strings(body.get("targets"), f"group {group} targets")
         if not targets:
             raise Refused(f"group {group} has no targets")
-        for name in body["names"]:
-            if not NAME.match(name) or name in (".", ".."):
+        for target in targets:
+            if not target.startswith("~/") or ".." in Path(target).parts:
+                raise Refused(f"target {target!r} of group {group} is not a directory under ~/")
+        for name in strings(body.get("names"), f"group {group} names"):
+            if not NAME.fullmatch(name) or name in (".", ".."):
                 raise Refused(f"{name!r} in group {group} is not one plain directory name")
             key = name.lower()
             if key in seen:
@@ -112,23 +125,28 @@ def main(argv: list[str]) -> int:
     touched: set[str] = set()
     for group, target, names in groups:
         base = expand(target, args.home)
-        link = linked_part(base, args.home)
-        if link is not None:
-            print(f"skipped {base}: {link} is a symlink ({os.readlink(link)})")
-            continue
-        if not base.is_dir():
+        try:
+            link = linked_part(base, args.home)
+            if link is not None:
+                print(f"skipped {base}: {link} is a symlink ({os.readlink(link)})")
+                continue
+            if not base.is_dir():
+                continue
+        except OSError as exc:
+            print(f"failed {base}: {exc}", file=sys.stderr)
+            failed += 1
             continue
         for name in names:
             source = base / name
-            if not source.exists() and not source.is_symlink():
-                continue
-            touched.add(target)
-            dest = free(root / label(target) / name)
-            if not args.apply:
-                print(f"would archive {source} -> {dest}")
-                moved += 1
-                continue
             try:
+                if not source.exists() and not source.is_symlink():
+                    continue
+                touched.add(target)
+                dest = free(root / label(target) / name)
+                if not args.apply:
+                    print(f"would archive {source} -> {dest}")
+                    moved += 1
+                    continue
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(os.fspath(source), os.fspath(dest))
             except OSError as exc:

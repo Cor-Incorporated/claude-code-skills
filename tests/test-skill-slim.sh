@@ -54,7 +54,8 @@ for n in "${RETIRED_REPO[@]}"; do
 done
 for n in "${KEPT[@]}"; do
   k="$(lower <<<"$n")"
-  check "kept skill $n is in neither retirement list" bash -c '! grep -qx "$1" <<<"$2$3"' _ "$k" "$all_names" "$retired_block"
+  check "kept skill $n is not in the manifest" bash -c '! grep -qx "$1" <<<"$2"' _ "$k" "$all_names"
+  check "kept skill $n is not in RETIRED_SKILLS" bash -c '! grep -qx "$1" <<<"$2"' _ "$k" "$retired_block"
 done
 deployed="$(find "$ROOT/skills" -mindepth 1 -maxdepth 1 -type d ! -name _unused -exec basename {} \; | sort | tr '\n' ' ')"
 check "skills/ holds exactly the 10 kept repo skills (got: $deployed)" \
@@ -95,7 +96,8 @@ check "--apply reports the count" grep -q "^5 skills archived from 3 directories
 out="$(run --apply)"; rc=$?
 check "a second --apply exits 0 and is a no-op" test "$rc" -eq 0 -a -n "$(grep '^0 skills archived from 0 directories, 0 failed (applied)$' <<<"$out")"
 
-# a failed move: the rest continue, the failure is named, the run exits 1
+# a failed move: the rest continue, the failure is named, the run exits 1 (root ignores the read-only directory: skip)
+if [ "$(id -u)" -ne 0 ]; then
 mkdir -p "$H/.claude/skills/blog" "$H/.claude/skills/retro" && chmod 555 "$H/.claude/skills"
 mkdir -p "$H/.codex/skills/k2"
 out="$(run --apply --date 20261216 2>&1)"; rc=$?
@@ -104,6 +106,7 @@ check "a failed move exits 1" test "$rc" -eq 1
 check "the failed skill is named" grep -q "failed $H/.claude/skills/blog" <<<"$out"
 check "the other directories still move" test -d "$H/.claude/skills-archive/20261216/.codex_skills/k2"
 check "the summary counts the failures" grep -q "1 skills archived from 2 directories, 2 failed (applied)" <<<"$out"
+fi
 
 refuse() { # $1 = description, $2 = python edit of the manifest dict d, $3 = text the refusal must name
   local bad="$SB/bad.json" rc
@@ -119,6 +122,10 @@ refuse "a repo-owned skill in another case" 'd["retire"]["unmanaged"]["names"].a
 refuse "a path instead of a name" 'd["retire"]["unmanaged"]["names"].append("handover/SKILL.md")' "not one plain directory name"
 refuse "a duplicate in another case" 'd["retire"]["unmanaged"]["names"].append("Review")' "listed twice"
 refuse "a group without targets" 'd["retire"]["uipro"]["targets"]=[]' "has no targets"
+refuse "targets written as a string" 'd["retire"]["uipro"]["targets"]="~/.claude/skills"' "must be a list of strings"
+refuse "names written as a string" 'd["retire"]["uipro"]["names"]="plan"' "must be a list of strings"
+refuse "a name with a trailing newline" 'd["retire"]["uipro"]["names"].append("wave\nx")' "not one plain directory name"
+refuse "a target outside ~/" 'd["retire"]["uipro"]["targets"]=["/tmp/skills"]' "not a directory under"
 
 # --- mutants: each must fail the suite on the assertion written for it ----------------------------------------------
 if [ -z "${SLIM_SCRIPT:-}${SLIM_MANIFEST:-}${SLIM_SETUP:-}" ]; then
@@ -127,7 +134,7 @@ if [ -z "${SLIM_SCRIPT:-}${SLIM_MANIFEST:-}${SLIM_SETUP:-}" ]; then
     env "$2" bash "$0" >"$log" 2>&1
     local rc=$?
     check "mutant $1 fails the suite" test "$rc" -ne 0
-    check "mutant $1 fails on: $3" grep -qF "FAIL: $3" "$log"
+    check "mutant $1 fails on: $3" grep -qxF "FAIL: $3" "$log"
   }
   sed 's/            if key in owned:/            if False:/' "$SLIM" >"$SB/no-guard.py"
   mutant no-guard "SLIM_SCRIPT=$SB/no-guard.py" "refused with exit 2: a repo-owned skill"
@@ -138,7 +145,9 @@ if [ -z "${SLIM_SCRIPT:-}${SLIM_MANIFEST:-}${SLIM_SETUP:-}" ]; then
   python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); [g.__setitem__("targets",["~/.claude/skills","~/.codex/skills","~/.config/opencode/skills","~/.agents/skills","~/.cursor/skills"]) for g in d["retire"].values()]; json.dump(d,open(sys.argv[2],"w"))' "$MANIFEST" "$SB/flat.json"
   mutant flat-targets "SLIM_MANIFEST=$SB/flat.json" "a Cursor-only name in Codex's directory is left alone"
   sed 's/^  git-commit-helper$/  git-commit-helper\n  handover/' "$SETUP" >"$SB/setup-mutant.sh"
-  mutant kept-in-retired "SLIM_SETUP=$SB/setup-mutant.sh" "kept skill handover is in neither retirement list"
+  mutant kept-in-retired "SLIM_SETUP=$SB/setup-mutant.sh" "kept skill handover is not in RETIRED_SKILLS"
+  sed 's/^RETIRED_SKILLS=($/RETIRED_SKILLS=(\n  handover/' "$SETUP" >"$SB/setup-mutant-head.sh"
+  mutant kept-at-head "SLIM_SETUP=$SB/setup-mutant-head.sh" "kept skill handover is not in RETIRED_SKILLS"
 fi
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
