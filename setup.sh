@@ -374,6 +374,14 @@ fi
 python3 -I "$REPO_DIR/scripts/slim-skills.py" --apply | sed 's/^/  /' \
   || echo "  ! skill slim not applied (rc=$?); run python3 scripts/slim-skills.py to see why" >&2
 
+# Grok Build loads Claude Code's plugin hooks; the harness plugin's Claude-only events, agent handlers and `async`
+# are 18 load errors there (2026-12-15). Rebuild the Grok-only copy after every harness install or update.
+# ~/.grok/config.toml needs [plugins] enabled += "harness-grok", disabled += "harness" (the script says if not).
+if [ -d "$HOME/.grok" ]; then
+  python3 -I "$REPO_DIR/scripts/grok-harness-compat.py" --apply | sed 's/^/  grok: /' \
+    || echo "  ! grok harness copy not rebuilt (rc=$?); run python3 scripts/grok-harness-compat.py to see why" >&2
+fi
+
 # Ensure provider profile directory exists (secrets stay local, never in repo settings.json)
 echo ""
 echo "Ensuring provider profile directory..."
