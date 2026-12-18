@@ -123,7 +123,16 @@ def bad_cond(c):
             or ("status" in c and not isinstance(c["status"], int)))
 for name, r in sorted(book.items()):
     kind, values = r.get("kind"), r.get("values") or []
-    if kind in ("network", "slack-oauth-code"):
+    if name == "cloudflare-tunnel-vault" or kind == "cloudflare-tunnel-vault":
+        try:
+            spec = importlib.util.spec_from_file_location(
+                "vault_contract", os.path.join(os.path.dirname(module_path), "tunnel_vault.py"))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            module.contract(name, r)
+        except Exception:
+            print("%s: tunnel or vault binding differs from the enforcing adapter" % name)
+    elif kind in ("network", "slack-oauth-code"):
         req, ctrl = r.get("request") or {}, r.get("control") or {}
         u = urllib.parse.urlsplit(req.get("url", "").replace("{", "").replace("}", ""))
         if u.scheme != "https" or u.hostname not in (r.get("hosts") or []):

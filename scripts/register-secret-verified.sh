@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# register-secret-verified.sh — check a secret value with its provider, then store it as a GitHub secret.
+# register-secret-verified.sh — verify a secret before sending it to the reviewed destination.
 # There is no path that stores a value without a passing check.
 #
 # usage:
@@ -14,7 +14,10 @@
 #
 #   --recipe runs a reviewed recipe from scripts/lib/secret-verify-recipes.json through scripts/lib/secret_recipes.py
 #   (claude-code-skills#478): an OAuth client pair checked by its provider with a negative control on every run, a value
-#   generated here, or a value made and checked by the consumer's own commands. The rules below hold for both modes.
+#   generated here, or a value made and checked by the consumer's own commands.
+#   cloudflare-tunnel-vault has a separate path with no prompt for connector data, no work file and no GitHub
+#   write. Its --dry-run checks only local bindings. See docs/runbooks/tunnel-vault.md.
+#   The following URL verification rules describe the default mode.
 #
 #   - The value comes from a hidden prompt (or stdin when stdin is not a terminal). Python reads it straight into a 0600
 #     file, so it is never an argument, a shell variable or a `set -x` line. Leading and trailing whitespace is dropped
