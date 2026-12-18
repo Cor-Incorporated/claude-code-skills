@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import py_compile
 import shutil
 import subprocess
 import sys
@@ -179,9 +180,10 @@ def wrapper(home):
     argv = ["bash", str(home / "scripts/register-secret-verified.sh"), "--recipe", v.RECIPE,
             "TUNNEL_CONNECTOR", target["repository"], "--repo-dir", str(home)]
 
-    def attempt(cmd, ok=False):
+    def attempt(cmd, ok=False, case="wrapper"):
         p = subprocess.run(cmd, env=env, capture_output=True, input=b"", timeout=20)
-        assert (p.returncode == 0) == ok, "unexpected wrapper result"
+        expected = 0 if ok else 1
+        assert p.returncode == expected, f"{case}: expected exit {expected}, got {p.returncode}"
         assert (b"PREFLIGHT ONLY" in p.stdout) == ok
         assert json.loads(ledger.read_text().splitlines()[-1])["decision"] == ("allow" if ok else "deny")
         assert not list(home.glob(".tunnel-vault-*.attempt"))
@@ -198,11 +200,16 @@ def wrapper(home):
     attempt(argv + ["--param", "extra=1", "--dry-run"])
     attempt(argv + ["--dry-run", "--dry-run"])
     attempt([x if x != target["repository"] else "other/repo" for x in argv] + ["--dry-run"])
+    # Reproduce a same-size edit within the .pyc timestamp resolution, even on slow machines.
+    stamp = int(impl.stat().st_mtime)
+    py_compile.compile(str(impl), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
     for f in [decl, impl]:
         original = f.read_text()
         f.write_text(original.replace(digest, "a" * 64))
-        attempt(argv + ["--dry-run"])
+        os.utime(f, (stamp, stamp))
+        attempt(argv + ["--dry-run"], case=f.name)
         f.write_text(original)
+    print("PASS pin mutations: declaration and same-size source edit with stale bytecode both exit 1")
     manifest.write_text(json.dumps(dict(config, collection=other)))
     attempt(argv + ["--dry-run"])
     print("PASS shell entry: dry run only, wrong repository, overrides and one-sided pin changes rejected")

@@ -39,6 +39,7 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import secrets
 import shutil
 import signal
@@ -806,10 +807,12 @@ def tunnel_vault(run, argv):
     # The original argv is checked by the adapter. Never log a rejected environment override.
     run.env = ""
     try:
-        spec = importlib.util.spec_from_file_location("tunnel_vault", os.path.join(HERE, "tunnel_vault.py"))
-        adapter = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(adapter)
-        adapter.execute(run, argv)
+        # Read the reviewed source even if a different pin had the same size and mtime.
+        # -I and -B alone do not prevent loading an existing timestamp-based .pyc.
+        path = os.path.join(HERE, "tunnel_vault.py")
+        if not os.path.isfile(path):
+            raise ValueError("missing adapter")
+        runpy.run_path(path)["execute"](run, argv)
         return 0
     except (Exception, KeyboardInterrupt, SystemExit):
         run.ledger("deny", "tunnel-vault-stopped")
