@@ -110,7 +110,7 @@ tree_hits="$(scan "$SB/tree" | grep -c .)"
 # recipes <recipes.json> <dir|file>... → prints one line per defect
 recipes() {
   python3 -I - "$ROOT/scripts/lib/access_service_token.py" "$@" <<'PY'
-import importlib.util, json, os, re, sys, urllib.parse
+import importlib.util, json, os, re, runpy, sys, urllib.parse
 from types import SimpleNamespace
 module_path, path, places = sys.argv[1], sys.argv[2], sys.argv[3:]
 try:
@@ -123,7 +123,13 @@ def bad_cond(c):
             or ("status" in c and not isinstance(c["status"], int)))
 for name, r in sorted(book.items()):
     kind, values = r.get("kind"), r.get("values") or []
-    if kind in ("network", "slack-oauth-code"):
+    if name == "cloudflare-tunnel-vault" or kind == "cloudflare-tunnel-vault":
+        try:
+            adapter = os.path.join(os.path.dirname(module_path), "tunnel_vault.py")
+            runpy.run_path(adapter)["contract"](name, r)
+        except Exception:
+            print("%s: tunnel or vault binding differs from the enforcing adapter" % name)
+    elif kind in ("network", "slack-oauth-code"):
         req, ctrl = r.get("request") or {}, r.get("control") or {}
         u = urllib.parse.urlsplit(req.get("url", "").replace("{", "").replace("}", ""))
         if u.scheme != "https" or u.hostname not in (r.get("hosts") or []):

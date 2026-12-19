@@ -1,4 +1,4 @@
-"""register-secret-verified.sh --recipe: check secrets with a reviewed recipe, then store them as GitHub secrets.
+"""register-secret-verified.sh --recipe: verify and store using the reviewed destination.
 
 usage (through the wrapper; the wrapper passes the ledger library in AIDD_SECRET_LEDGER_LIB):
   register-secret-verified.sh --recipe <name> <NAME>... <owner/repo> [--env <environment>] [--param k=v]...
@@ -28,6 +28,8 @@ Recipes live in secret-verify-recipes.json next to this file and land only by PR
   access-service-token  read back the fixed Access app/policy, rotate its existing service token with the old
              expiry preserved, and require three wrong-secret controls and three real origin probes before storage.
              --dry-run is read-only preflight, not evidence of a generated or verified pair.
+  cloudflare-tunnel-vault  bind one existing provider response to its account and Tunnel, then create and read
+             one Bitwarden note. No GitHub sink. --dry-run checks only local pins. Any stop returns 1.
 Exit codes: 0 stored (or verified with --dry-run), 1 refused, 2 usage, 3 gh or Bitwarden failed, 4 stored but the
 readback is missing or stale. Every outcome but a usage error is a guard-ledger row; no row carries a value.
 """
@@ -37,6 +39,7 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import secrets
 import shutil
 import signal
@@ -799,6 +802,25 @@ def access_recovery_notice(run, work):
               file=sys.stderr)
 
 
+def tunnel_vault(run, argv):
+    # This destination must never fall through to read_values(), a work file or store().
+    # The original argv is checked by the adapter. Never log a rejected environment override.
+    run.env = ""
+    try:
+        # Read the reviewed source even if a different pin had the same size and mtime.
+        # -I and -B alone do not prevent loading an existing timestamp-based .pyc.
+        path = os.path.join(HERE, "tunnel_vault.py")
+        if not os.path.isfile(path):
+            raise ValueError("missing adapter")
+        runpy.run_path(path)["execute"](run, argv)
+        return 0
+    except (Exception, KeyboardInterrupt, SystemExit):
+        run.ledger("deny", "tunnel-vault-stopped")
+        print("STOP: %s. Check the named collection before any retry." % (run.detail or "preflight"),
+              file=sys.stderr)
+        return 1
+
+
 def main(argv):
     # children (the ledger library's `python3 -`, consumer commands) must not load code from the caller's Python
     # settings while a value file exists; this helper itself runs with -I (#477, #479 review)
@@ -815,6 +837,8 @@ def main(argv):
 
     for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(s, on_signal)
+    if run.recipe_name == "cloudflare-tunnel-vault" or run.recipe.get("kind") == "cloudflare-tunnel-vault":
+        return tunnel_vault(run, argv)
     work = tempfile.mkdtemp(prefix="register-secret.")
     try:
         run.check_keep()
