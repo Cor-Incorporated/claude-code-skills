@@ -5,11 +5,13 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
 import resource
 import stat
 import subprocess
 import termios
 import time
+from datetime import datetime, timezone
 from uuid import UUID
 
 RECIPE = "cloudflare-tunnel-vault"
@@ -20,6 +22,7 @@ SCOPES = {"argotunnel.write", "teams-connector-cloudflared.write", "teams-connec
 INITIAL_SHA256 = "11513a7c7a3817d536c243bb01623b418c5e59286a8c90071980994c797631cd"
 INITIAL_SCOPES = {"user:read", "account:read", "teams-connector-cloudflared.read",
                   "teams-connector-cloudflared.write"}
+PROVISION_SHA256 = "6c376d733645e76a4e11b3a778db0c7f2f19569ba02ee56182b956520d970f87"
 
 
 def require(condition):
@@ -56,6 +59,9 @@ def contract(name, rec):
 def target(run, argv):
     contract(run.recipe_name, run.recipe)
     fixed = ["--recipe", RECIPE, "TUNNEL_CONNECTOR", run.repo, "--repo-dir", run.repo_dir]
+    if getattr(run, "params", {}):
+        require(run.params == {"delivery": "health"})
+        fixed += ["--param", "delivery=health"]
     require(list(argv) == fixed + (["--dry-run"] if run.dry else []))
     require(Path(run.repo_dir).is_absolute())
     path = Path(run.repo_dir) / "tunnel-vault-target.json"
@@ -74,6 +80,55 @@ def target(run, argv):
         require(path.is_absolute() and stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022
                 and info.st_uid in (0, os.getuid()) and file_hash(path) == digest)
     return t
+
+
+def read_plan(directory):
+    path = Path(directory) / "tunnel-provision.json"
+    info = path.lstat()
+    require(path.resolve(strict=True) == path and stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+            and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o600 and info.st_size < 4096)
+    data = path.read_bytes()
+    require(hashlib.sha256(data).hexdigest() == PROVISION_SHA256)
+    plan = json.loads(data, object_pairs_hook=unique)
+    require(set(plan) == {"format", "target_sha256", "origin", "sender", "access_item", "expires_utc"})
+    require(plan["format"] == 1 and plan["target_sha256"] == TARGET and plan["origin"] != plan["sender"])
+    require(all(re.fullmatch("[a-z][a-z0-9-]{1,62}", plan[k]) for k in ("origin", "sender", "access_item")))
+    provision_window(plan)
+    return plan
+
+
+def provision_window(plan):
+    end = datetime.strptime(plan["expires_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    require(time.time() + 300 < end.timestamp())
+
+
+def service_pair(row, t, plan, item_id):
+    require(row["object"] == "item" and row["type"] == 2 and row["secureNote"]["type"] == 0)
+    require(guid(row["id"]) != item_id and row.get("deletedDate") is None)
+    require(row["name"] == plan["access_item"] != t["name"])
+    require(row["organizationId"] == t["organization"] and row["collectionIds"] == [t["collection"]])
+    fields = row["fields"]
+    require(len(fields) == 2 and all(f["type"] == 1 for f in fields))
+    pair = unique([(f["name"], f["value"]) for f in fields])
+    require(set(pair) == {"Client ID", "Client Secret"})
+    require(all(re.fullmatch(r"[!-~]{1,4096}", x) for x in pair.values()))
+    require(pair["Client ID"] != pair["Client Secret"])
+    return pair["Client ID"], pair["Client Secret"]
+
+
+def receiver(plan, role, env, payload=None):
+    require(role in ("origin", "sender"))
+    provision_window(plan)
+    action = "--check" if payload is None else "--load"
+    argv = ["/usr/bin/ssh", "-T"]
+    for opt in ("BatchMode=yes", "StrictHostKeyChecking=yes", "UpdateHostKeys=no",
+                "ForwardAgent=no", "ClearAllForwardings=yes", "ConnectionAttempts=1",
+                "ConnectTimeout=8", "ForwardX11=no", "ControlMaster=no", "ControlPath=none"):
+        argv.extend(["-o", opt])
+    argv += [plan[role], "sudo -n /usr/bin/python3 -I -B -S /opt/cor-health-live/activate.py " + action]
+    out = invoke(argv, env, None if payload is None else json.dumps(payload).encode("ascii"))
+    expected = ("READY " if payload is None else "STAGED ") + role + "\n"
+    require(out == expected.encode("ascii"))
 
 
 def invoke(argv, env, payload=None):
@@ -222,13 +277,20 @@ def marker_path(t):
 def transfer(run, client, owner, confirm):
     t = client.t
     deadline = time.monotonic() + 900
+    run.detail = "initial collection scope, no request"
     before = client.scope(owner)
-    require(confirm(t) and time.monotonic() < deadline)
+    run.detail = "owner did not confirm, no request"
+    require(confirm(t))
+    run.detail = "owner confirmation expired, no request"
+    require(time.monotonic() < deadline)
+    run.detail = "provider recheck, no request"
     client.cloud()
+    run.detail = "collection recheck, no request"
     require(client.scope(owner) == before and time.monotonic() < deadline)
     # A persistent empty marker prevents a second attempt after timeout, crash or success.
-    with marker_path(t).open("xb"):
-        pass
+    run.detail = "attempt reservation failed, check marker"
+    fd = os.open(marker_path(t), os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    os.close(fd)
     run.detail = "connector request started, no vault submission"
     value = client.cf("tunnels", "token", "get", t["tunnel"])
     bound_connector(value, t)
@@ -245,18 +307,24 @@ def transfer(run, client, owner, confirm):
     require(verify_item(client.bw("get", "item", item_id), t, value) == item_id)
     require(client.scope(owner) == before and time.monotonic() < deadline)
     run.detail = "single item verified, do not retry"
+    return item_id, value, before, deadline
 
 
 def confirm_owner(t):
     print(t["name"], "→", t["organization_name"], "/", t["collection_name"])
     print("Confirm no routes, approved readers, direct edit permission, no duplicate (including trash), "
           "and exclusive custody. Type STORE ONCE to continue.")
-    return input() == "STORE ONCE"
+    line = input()
+    if line != "STORE ONCE" and line.strip(" \t\u3000") == "STORE ONCE":
+        print("Extra spaces detected. Enter STORE ONCE without spaces at either end, or Return to cancel.")
+        line = input()
+    return line == "STORE ONCE"
 
 
 def execute(run, argv):
     run.detail = "binding not verified"
     t = target(run, argv)
+    plan = read_plan(run.repo_dir) if getattr(run, "params", {}) else None
     if run.dry:
         run.detail = "target and local tools only"
         run.ledger("allow", "tunnel-vault-preflight")
@@ -269,14 +337,45 @@ def execute(run, argv):
     client = Owner(t)
     client.cloud()
     owner = client.account("locked")
+    if plan:
+        require(client.initial_config is True)
+        for role in ("origin", "sender"):
+            run.detail = role + " receiver check, no request"
+            receiver(plan, role, client.base)
+        print("After verification and CLI lock, provision the two approved health services only.")
+    provision = None
     try:
+        run.detail = "owner unlock, no request"
         client.unlock()
-        transfer(run, client, owner, confirm_owner)
+        item, token, scope, deadline = transfer(run, client, owner, confirm_owner)
+        if plan:
+            run.detail = "item verified, service pair unavailable, do not retry"
+            try:
+                row = client.bw("get", "item", plan["access_item"])
+                cid, secret = service_pair(row, t, plan, item)
+                require(client.scope(owner) == scope and time.monotonic() < deadline)
+                provision = (cid, secret)
+            except Exception:
+                pass  # Record the completed custody separately after the lock.
     finally:
         try:
             client.lock(owner)
         except BaseException:
             run.detail += "; CLI lock unconfirmed, run bw lock"
             raise
+    run.detail = "single item verified, do not retry"
     run.ledger("allow", "tunnel-vault-stored")
     print("Verified one organization, one collection and one item. CLI locked. No connection test.")
+    if plan:
+        run.detail = "stored, service pair unconfirmed, do not retry"
+        require(provision is not None and time.monotonic() < deadline)
+        cid, secret = provision
+        run.detail = "stored, origin staging unconfirmed, do not retry"
+        receiver(plan, "origin", client.base, {"connector": token,
+                 "client_sha256": hashlib.sha256(cid.encode("ascii")).hexdigest()})
+        run.detail = "stored, sender staging unconfirmed, do not retry"
+        require(time.monotonic() < deadline)
+        receiver(plan, "sender", client.base, {"client": cid, "secret": secret})
+        run.detail = "stored, both roles staged, no route or request"
+        run.ledger("allow", "health-staged")
+        print("Staged both roles. No publication or health request.")
