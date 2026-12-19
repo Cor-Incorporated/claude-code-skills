@@ -47,6 +47,10 @@ def exercise(home, fault):
         assert encode() not in repr(argv) + repr(env) and session not in repr(argv)
         assert opts["cwd"] == "/" and env["HOME"] == t["home"]
         assert not {"CLOUDFLARE_API_TOKEN", "NODE_PATH", "DEBUG"}.intersection(env)
+        if argv[0] == t["cf"][0]:
+            assert env.get("CLOUDFLARE_AUTH_USE_KEYRING") == "true", "company cf must require the OS keyring"
+        else:
+            assert "CLOUDFLARE_AUTH_USE_KEYRING" not in env
         if args == ["unlock", "--raw"]:
             assert opts["stdout"] == subprocess.PIPE and "BW_SESSION" not in env
             events.append("unlock")
@@ -59,6 +63,9 @@ def exercise(home, fault):
             assert args[-2:] == ["--profile", "test"]
             args = args[:-2]
             if args == ["auth", "whoami", "--json"]:
+                if fault == "no_keyring":
+                    events.append("keyring-unavailable")
+                    return subprocess.CompletedProcess(argv, 1, b"", b"keyring unavailable")
                 row = dict(authenticated=fault != "signed_out", tokenValid=True, email=t["user"],
                            profile=dict(name="test", source="--profile", overridden=fault == "override"),
                            accounts=[dict(id=account)], scopes=[] if fault == "read_only" else ["argotunnel.write"])
@@ -149,6 +156,8 @@ def exercise(home, fault):
     assert events.count("fetch") <= 1 and events.count("create") <= 1
     if not fault:
         assert events == ["unlock", "fetch", "create", "readback", "lock", ("allow", "tunnel-vault-stored")]
+    elif fault == "no_keyring":
+        assert events == ["keyring-unavailable"]
     elif fault not in ("timeout", "personal", "extra", "lock", "wrong_value"):
         assert "create" not in events
     if fault in ("pipe", "signed_out", "override", "read_only", "active", "routed", "group", "interrupt",
@@ -218,9 +227,11 @@ def wrapper(home):
 with tempfile.TemporaryDirectory() as tmp:
     folder = Path(tmp)
     wrapper(folder)
-    exercise(folder, None)
-    for failure in ("pipe signed_out override read_only active routed group interrupt cancel provider_error "
+    with patch.dict(os.environ, CLOUDFLARE_AUTH_USE_KEYRING="false"):
+        exercise(folder, None)
+    for failure in ("pipe signed_out no_keyring override read_only active routed group interrupt cancel provider_error "
                     "expired ambiguous wrong_collection "
                     "bad_tunnel bad_account endpoint malformed drift timeout personal extra wrong_value lock").split():
         exercise(folder, failure)
+    print("PASS cf only: OS keyring selected, unavailable stops before unlock, fetch or create")
     print("PASS simulated providers: one scoped create, independent readback, lock, no retry or plaintext output")

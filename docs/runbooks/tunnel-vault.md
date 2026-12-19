@@ -16,6 +16,8 @@ bash ~/.claude/scripts/register-secret-verified.sh --recipe cloudflare-tunnel-va
 
 ## 本人端末で確認すること
 
+固定版の Cloudflare CLI で会社プロファイルを認証するときは、当該プロセスに `CLOUDFLARE_AUTH_USE_KEYRING=true` を指定する。登録処理も `cf` の呼び出しだけにこの値を固定する。端末全体の既定設定は変更しない。既存の平文プロファイルがある場合は CLI が暗号化形式へ移行することがある。キーチェーンを利用できず本人確認が失敗した場合は、Bitwarden の解錠前に停止する。平文設定でやり直さない。
+
 1. [既存のアカウント権限または個別の権限](https://developers.cloudflare.com/tunnel/guides/granular-permissions/)が対象を含むことを確認する。管理画面へのログインと CLI の認証状態は別々に確認する。指定した本人のプロファイルが有効で、対象アカウントと取得に必要なスコープが確認できる場合に限る。新しい担当や権限を作らない。
 2. [Tunnel 本体](https://developers.cloudflare.com/api/tunnels/methods/get/)と[設定](https://developers.cloudflare.com/api/tunnels/config/methods/get/)が未接続で、転送先のない状態であることを確認する。経路全体の不在は ingress だけから判断できないため、管理画面でも確認する。
 3. [Bitwarden CLI](https://bitwarden.com/help/cli/) はロック済みの会社アカウントで開始する。プロンプトを管理端末で直接操作する。事前にセッションを出力、転記、共有しない。解錠結果は親シェルに返さず、処理中の Bitwarden 子プロセスだけに渡す。
