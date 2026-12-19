@@ -15,6 +15,11 @@ from uuid import UUID
 RECIPE = "cloudflare-tunnel-vault"
 TARGET = "9fb3e55c2e47df5edd705a9ada220e40d475ac52101b43e07d12446ef86bb71d"
 SCOPES = {"argotunnel.write", "teams-connector-cloudflared.write", "teams-connectors.write"}
+# Fingerprint of the single inactive tunnel's dashboard-checked, non-secret metadata.
+# A null config on its own is not evidence that a tunnel is unrouted.
+INITIAL_SHA256 = "11513a7c7a3817d536c243bb01623b418c5e59286a8c90071980994c797631cd"
+INITIAL_SCOPES = {"user:read", "account:read", "teams-connector-cloudflared.read",
+                  "teams-connector-cloudflared.write"}
 
 
 def require(condition):
@@ -79,9 +84,24 @@ def invoke(argv, env, payload=None):
     return result.stdout
 
 
+def check_initial(tunnel, config, scopes):
+    fields = ("id", "account_tag", "name", "tun_type", "status", "config_src", "remote_config",
+              "conns_active_at", "conns_inactive_at", "created_at", "deleted_at", "connections")
+    require(set(fields) <= tunnel.keys() and tunnel["remote_config"] is True)
+    require(tunnel["conns_active_at"] is None and tunnel["deleted_at"] is None)
+    require(set(config) == {"config", "tunnel_id", "version", "source", "created_at"})
+    require(config["config"] is None and type(config["version"]) is int and config["version"] == 0)
+    require(tunnel["created_at"] == tunnel["conns_inactive_at"] == config["created_at"])
+    require(len(scopes) == len(set(scopes)) and set(scopes) - {"offline_access"} == INITIAL_SCOPES)
+    metadata = [{key: tunnel[key] for key in fields}, config]
+    encoded = json.dumps(metadata, sort_keys=True, separators=(",", ":")).encode("ascii")
+    require(hashlib.sha256(encoded).hexdigest() == INITIAL_SHA256)
+
+
 class Owner:
     def __init__(self, t):
         self.t = t
+        self.initial_config = None
         self.base = {"HOME": t["home"], "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8"}
         self.vault = dict(self.base, NODE_OPTIONS="--disable-warning=DEP0040")
 
@@ -118,8 +138,15 @@ class Owner:
                 and tunnel["connections"] == [] and tunnel.get("deleted_at") is None)
         config = self.cf("tunnels", "config", "get", t["tunnel"])
         require(config["tunnel_id"] == t["tunnel"] and config["source"] == "cloudflare")
-        rules = config["config"]["ingress"]
-        require(rules in ([], [{"service": "http_status:404"}]))
+        require("config" in config)
+        initial = config["config"] is None
+        require(self.initial_config is None or self.initial_config is initial)
+        if initial:
+            check_initial(tunnel, config, who["scopes"])
+        else:
+            require(isinstance(config["config"], dict))
+            require(config["config"].get("ingress") in ([], [{"service": "http_status:404"}]))
+        self.initial_config = initial
 
     def unlock(self):
         # Pinned Bitwarden reads the password from the owner's TTY. Only its
