@@ -1,6 +1,7 @@
 """Use only fake providers, including for the interactive wrapper exercise."""
 import base64
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -35,11 +36,18 @@ def encode(**changes):
     return base64.b64encode(json.dumps(obj).encode()).decode()
 
 
-def exercise(home, fault):
+def exercise(home, fault, initial=False):
     t = dict(target, home=str(home))
     events, observed = [], {}
     marker = v.marker_path(t)
     run = SimpleNamespace(detail="", dry=False, ledger=lambda *args: events.append(args))
+    stamp = "2026-01-02T12:34:56.000010Z"
+    unused = dict(id=tid, account_tag=account, name=name, config_src="cloudflare",
+                  tun_type="cfd_tunnel", status="inactive", connections=[], deleted_at=None,
+                  remote_config=True, conns_active_at=None, conns_inactive_at=stamp, created_at=stamp)
+    empty = dict(tunnel_id=tid, source="cloudflare", version=0, config=None, created_at=stamp)
+    fixture_hash = hashlib.sha256(json.dumps([unused, empty], sort_keys=True,
+                                             separators=(",", ":")).encode()).hexdigest()
 
     def call(argv, **opts):
         args = argv[1:]
@@ -69,12 +77,42 @@ def exercise(home, fault):
                 row = dict(authenticated=fault != "signed_out", tokenValid=True, email=t["user"],
                            profile=dict(name="test", source="--profile", overridden=fault == "override"),
                            accounts=[dict(id=account)], scopes=[] if fault == "read_only" else ["argotunnel.write"])
+                if initial:
+                    row["scopes"] = ["user:read", "account:read", "teams-connector-cloudflared.read",
+                                     "teams-connector-cloudflared.write", "offline_access"]
+                    if fault == "extra_scope":
+                        row["scopes"].append("other.write")
             elif args == ["tunnels", "get", tid]:
                 row = dict(id=tid, account_tag=account, name=name, config_src="cloudflare",
                            tun_type="cfd_tunnel", status="inactive", connections=[{}] if fault == "active" else [])
+                if initial:
+                    row = dict(unused)
+                    if fault == "was_active":
+                        row["conns_active_at"] = stamp
+                    if fault == "local":
+                        row["remote_config"] = False
+                    if fault == "wrong_tunnel":
+                        row["id"] = other
             elif args == ["tunnels", "config", "get", tid]:
                 row = dict(tunnel_id=tid, source="cloudflare",
                            config=dict(ingress=[{"service": "other"}] if fault == "routed" else []))
+                if initial:
+                    row = dict(empty)
+                    if fault == "missing":
+                        del row["config"]
+                    elif fault in ("later", "boolean", "string", "float"):
+                        row["version"] = {"later":1, "boolean":False, "string":"0", "float":0.0}[fault]
+                    elif fault == "other_time":
+                        row["created_at"] = "2026-02-02T12:34:56.000010Z"
+                    elif fault == "unexpected":
+                        row["extra"] = True
+                    elif fault == "other_config":
+                        row["tunnel_id"] = other
+                    elif fault == "routed":
+                        row["config"] = {"ingress":[{"service":"other"}]}
+                    elif ((fault == "before_fetch" and "unlock" in events) or
+                          (fault == "before_store" and "fetch" in events)):
+                        row["config"] = {"ingress":[]}
             else:
                 assert args == ["tunnels", "token", "get", tid]
                 events.append("fetch")
@@ -129,6 +167,7 @@ def exercise(home, fault):
     output = io.StringIO()
     ticks = iter([1, 901] if fault == "expired" else [1, 2, 3, 4, 5])
     with (patch.object(v, "target", return_value=t), patch.object(v.resource, "setrlimit"),
+          patch.object(v, "INITIAL_SHA256", "0"*64 if fault == "wrong_pin" else fixture_hash),
           patch.object(v.time, "monotonic", side_effect=ticks),
           patch.object(os, "isatty", return_value=fault != "pipe"),
           patch.object(v.termios, "tcgetattr"), patch.object(v.termios, "tcsetattr"),
@@ -156,6 +195,9 @@ def exercise(home, fault):
     assert events.count("fetch") <= 1 and events.count("create") <= 1
     if not fault:
         assert events == ["unlock", "fetch", "create", "readback", "lock", ("allow", "tunnel-vault-stored")]
+    elif initial:
+        expected = {"before_fetch":["unlock","lock"], "before_store":["unlock","fetch","lock"]}
+        assert events == expected.get(fault, []), (fault, events)
     elif fault == "no_keyring":
         assert events == ["keyring-unavailable"]
     elif fault not in ("timeout", "personal", "extra", "lock", "wrong_value"):
@@ -226,6 +268,11 @@ def wrapper(home):
 
 with tempfile.TemporaryDirectory() as tmp:
     folder = Path(tmp)
+    exercise(folder, None, initial=True)
+    for fault in ("missing later boolean string float was_active local wrong_tunnel unexpected wrong_pin "
+                  "other_time other_config extra_scope routed before_fetch before_store").split():
+        exercise(folder, fault, initial=True)
+    print("PASS pinned initial config: exact never-connected snapshot only, 16 refusals including drift")
     wrapper(folder)
     with patch.dict(os.environ, CLOUDFLARE_AUTH_USE_KEYRING="false"):
         exercise(folder, None)
