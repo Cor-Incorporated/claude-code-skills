@@ -86,7 +86,9 @@ class Owner:
         self.vault = dict(self.base, NODE_OPTIONS="--disable-warning=DEP0040")
 
     def cf(self, *args):
-        env = dict(self.base, CI="1", CLOUDFLARE_TELEMETRY_DISABLED="1", CLOUDFLARE_ACCOUNT_ID=self.t["account"])
+        # Match the owner's keyring-backed login even when the CLI default is unset.
+        env = dict(self.base, CI="1", CLOUDFLARE_TELEMETRY_DISABLED="1",
+                   CLOUDFLARE_AUTH_USE_KEYRING="true", CLOUDFLARE_ACCOUNT_ID=self.t["account"])
         argv = [*self.t["cf"], *args, "--profile", self.t["profile"]]
         return json.loads(invoke(argv, env), object_pairs_hook=unique)
 
