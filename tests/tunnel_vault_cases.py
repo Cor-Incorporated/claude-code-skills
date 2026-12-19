@@ -36,11 +36,22 @@ def encode(**changes):
     return base64.b64encode(json.dumps(obj).encode()).decode()
 
 
-def exercise(home, fault, initial=False):
+def exercise(home, fault, initial=False, delivery=False):
     t = dict(target, home=str(home))
     events, observed = [], {}
     marker = v.marker_path(t)
     run = SimpleNamespace(detail="", dry=False, ledger=lambda *args: events.append(args))
+    cfg = dict(format=1, target_sha256=v.TARGET, origin="origin-fixture", sender="sender-fixture",
+               access_item="pair-fixture", expires_utc="2035-01-01T00:00:00Z")
+    plan = home / "tunnel-provision.json"
+    if delivery:
+        run.params = {"delivery": "health"}
+        run.repo_dir = str(home)
+        plan.write_text(json.dumps(cfg))
+        plan.chmod(0o600)
+    pin = hashlib.sha256(json.dumps(cfg).encode()).hexdigest()
+    delivered = []
+    pair_id, pair_value = "id-fixture", "value-fixture"
     stamp = "2026-01-02T12:34:56.000010Z"
     unused = dict(id=tid, account_tag=account, name=name, config_src="cloudflare",
                   tun_type="cfd_tunnel", status="inactive", connections=[], deleted_at=None,
@@ -53,12 +64,31 @@ def exercise(home, fault, initial=False):
         args = argv[1:]
         env = opts["env"]
         assert encode() not in repr(argv) + repr(env) and session not in repr(argv)
+        assert pair_id not in repr(argv) + repr(env) and pair_value not in repr(argv) + repr(env)
         assert opts["cwd"] == "/" and env["HOME"] == t["home"]
         assert not {"CLOUDFLARE_API_TOKEN", "NODE_PATH", "DEBUG"}.intersection(env)
         if argv[0] == t["cf"][0]:
             assert env.get("CLOUDFLARE_AUTH_USE_KEYRING") == "true", "company cf must require the OS keyring"
         else:
             assert "CLOUDFLARE_AUTH_USE_KEYRING" not in env
+        if argv[0] == "/usr/bin/ssh":
+            assert delivery and "BW_SESSION" not in env and "StrictHostKeyChecking=yes" in argv
+            assert "BatchMode=yes" in argv and "ForwardAgent=no" in argv and "ClearAllForwardings=yes" in argv
+            role = {"origin-fixture":"origin","sender-fixture":"sender"}[argv[-2]]
+            if argv[-1].endswith(" --check"):
+                assert not opts["input"] and not events
+                msg = "READY " + role
+                if fault == "wrong_receiver":
+                    msg = "READY other"
+            else:
+                assert argv[-1].endswith(" --load") and events[-2:] == ["lock", ("allow","tunnel-vault-stored")]
+                assert events.count("readback") == events.count("pair") == 1
+                delivered.append(role)
+                expect = ({"connector": encode(), "client_sha256":hashlib.sha256(pair_id.encode()).hexdigest()}
+                          if role=="origin" else {"client":pair_id, "secret":pair_value})
+                assert json.loads(opts["input"]) == expect
+                msg = "STAGED " + role if fault != "lost_ack" else "unknown"
+            return subprocess.CompletedProcess(argv, 0, (msg+"\n").encode(), b"")
         if args == ["unlock", "--raw"]:
             assert opts["stdout"] == subprocess.PIPE and "BW_SESSION" not in env
             events.append("unlock")
@@ -154,6 +184,21 @@ def exercise(home, fault, initial=False):
                 row = dict(observed)
                 if fault == "personal":
                     row["organizationId"] = None
+            elif args == ["get", "item", cfg["access_item"]]:
+                assert delivery and events[-1] == "readback"
+                events.append("pair")
+                row = dict(name=cfg["access_item"], id=other, organizationId=org, collectionIds=[col],
+                           type=2, object="item", secureNote={"type":0}, fields=[
+                               dict(type=1,name="Client ID",value=pair_id),
+                               dict(type=1,name="Client Secret",value=pair_value)])
+                if fault == "wrong_pair":
+                    row["collectionIds"].append(other)
+                if fault == "visible_field":
+                    row["fields"][1]["type"]=0
+                if fault == "deleted_pair":
+                    row["deletedDate"]="yesterday"
+                if fault == "alias_pair":
+                    row["id"]=item
             else:
                 assert args == ["get", "item", item]
                 events.append("readback")
@@ -165,8 +210,9 @@ def exercise(home, fault, initial=False):
         return subprocess.CompletedProcess(argv, 0, json.dumps(row).encode(), b"")
 
     output = io.StringIO()
-    ticks = iter([1, 901] if fault == "expired" else [1, 2, 3, 4, 5])
+    ticks = iter([1, 901] if fault == "expired" else range(1, 24))
     with (patch.object(v, "target", return_value=t), patch.object(v.resource, "setrlimit"),
+          patch.object(v, "PROVISION_SHA256", "0"*64 if fault=="bad_plan" else pin),
           patch.object(v, "INITIAL_SHA256", "0"*64 if fault == "wrong_pin" else fixture_hash),
           patch.object(v.time, "monotonic", side_effect=ticks),
           patch.object(os, "isatty", return_value=fault != "pipe"),
@@ -191,8 +237,19 @@ def exercise(home, fault, initial=False):
                 raise AssertionError("retry")
             marker.unlink()
     assert session not in output.getvalue() and encode() not in output.getvalue()
+    assert pair_id not in output.getvalue() and pair_value not in output.getvalue()
     assert events.count("unlock") == events.count("lock") <= 1
     assert events.count("fetch") <= 1 and events.count("create") <= 1
+    if delivery:
+        assert delivered == (["origin","sender"] if not fault else ["origin"] if fault=="lost_ack" else [])
+        if not fault:
+            assert events[-1] == ("allow","health-staged")
+        if fault in ("wrong_receiver","bad_plan"): assert not events
+        if fault == "cancel": assert run.detail=="owner did not confirm, no request" and "fetch" not in events
+        if fault in ("wrong_pair","visible_field","deleted_pair","alias_pair","lost_ack"):
+            assert events[-1] == ("allow","tunnel-vault-stored")
+        if fault == "lock": assert ("allow","tunnel-vault-stored") not in events
+        return
     if not fault:
         assert events == ["unlock", "fetch", "create", "readback", "lock", ("allow", "tunnel-vault-stored")]
     elif initial:
@@ -240,6 +297,20 @@ def wrapper(home):
         assert not list(home.glob(".tunnel-vault-*.attempt"))
 
     attempt(argv + ["--dry-run"], True)
+    provision = home / "tunnel-provision.json"
+    data = dict(target_sha256=digest,format=1,origin="one",sender="two",access_item="test",
+                expires_utc="2035-01-01T00:00:00Z")
+    provision.write_text(json.dumps(data))
+    provision.chmod(0o600)
+    health = argv + ["--param", "delivery=health"]
+    attempt(health + ["--dry-run"], case="unapproved delivery")
+    impl.write_text(impl.read_text().replace(v.PROVISION_SHA256,v.file_hash(provision)))
+    attempt(health + ["--dry-run"], True)
+    attempt(health + ["--param","delivery=health","--dry-run"])
+    attempt(health + ["--param","other=1","--dry-run"])
+    provision.write_text(json.dumps(dict(data,sender="other")))
+    attempt(health + ["--dry-run"], case="wrong receiver")
+    print("PASS delivery pin: changed sender, extra flag and duplicate option rejected before vault use")
     tool.chmod(0o722)
     attempt(argv + ["--dry-run"])
     tool.chmod(0o700)
@@ -267,7 +338,11 @@ def wrapper(home):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    folder = Path(tmp)
+    folder = Path(tmp).resolve()
+    for fault in (None, "wrong_receiver", "bad_plan", "cancel", "wrong_pair", "visible_field",
+                  "deleted_pair", "alias_pair", "lost_ack", "lock", "timeout", "before_fetch"):
+        exercise(folder, fault, initial=True, delivery=True)
+    print("PASS health delivery: 12 synthetic cases, lock before fixed receivers, no mixed credentials")
     exercise(folder, None, initial=True)
     for fault in ("missing later boolean string float was_active local wrong_tunnel unexpected wrong_pin "
                   "other_time other_config extra_scope routed before_fetch before_store").split():
