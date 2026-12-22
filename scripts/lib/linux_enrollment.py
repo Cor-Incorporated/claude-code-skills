@@ -243,7 +243,8 @@ class Session:
         return row
 
     def issue(self):
-        require(self.tokens("list", "--name", self.name) == [])
+        # Only list emits result_info on stderr. Require a clean exit and an exact empty JSON list.
+        require(self.tokens("list", "--name", self.name, "--quiet") == [])
         started = time.time()
         private_json(self.claim, dict(node=self.node, start=started))
         row = self.tokens("create", "--name", self.name, "--duration", "15m", "--enabled=false")

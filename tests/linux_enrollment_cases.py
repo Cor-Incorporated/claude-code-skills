@@ -192,7 +192,7 @@ class Fake:
         op = cmd[3]
         name = "enroll6-" + self.node + "-only"
         if op == "list":
-            assert cmd[4:-2] == ["--name", name]
+            assert cmd[4:-2] == ["--name", name, "--quiet"], "list-pagination"
             return b"[{}]" if self.fail == "duplicate" else b"[]"
         if op == "create":
             self.ops.append("create")
