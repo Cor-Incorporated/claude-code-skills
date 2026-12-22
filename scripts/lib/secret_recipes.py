@@ -847,7 +847,13 @@ def main(argv):
             return 0
         except (Exception, KeyboardInterrupt, SystemExit):
             run.detail = ""
-            run.ledger("deny", "linux-enrollment-stopped")
+            signals = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+            previous = {s: signal.signal(s, signal.SIG_IGN) for s in signals}
+            try:
+                run.ledger("deny", "linux-enrollment-stopped")
+            finally:
+                for s, handler in previous.items():
+                    signal.signal(s, handler)
             print("STOP: Linux enrollment unconfirmed. Check issuance and closure before retry.", file=sys.stderr)
             return 1
     if run.recipe_name == "cloudflare-tunnel-vault" or run.recipe.get("kind") == "cloudflare-tunnel-vault":

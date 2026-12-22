@@ -232,6 +232,10 @@ class Fake:
         row = self.service.copy()
         if self.fail == "mismatch":
             row["client_id"] = "different"
+        if self.fail == "version-drift" and "enable" in self.ops:
+            row["client_secret_version"] = 2
+        if self.fail == "duration-drift" and "enable" in self.ops:
+            row["duration"] = "different"
         return json.dumps(row).encode()
 
     def write(self, path, obj):
@@ -336,6 +340,10 @@ def exercise(node, fail=""):
             if fail in ("registration", "interrupt", "term", "disable", "lost", "detached", "after"):
                 assert f.ops == ["create", "deliver", "enable", "disable"], fail
                 assert any(json.loads(p.read_bytes())["step"] == "detached" for p in f.base.glob("*.request"))
+            if fail in ("version-drift", "duration-drift"):
+                assert f.ops == ["create", "deliver", "enable", "disable"], fail
+                assert f.service["enabled"] is False
+                assert not (f.base / (node + ".closed")).exists()
             if fail == "disable":
                 assert not (f.base / (node + ".closed")).exists()
                 f.fail = ""
@@ -353,7 +361,7 @@ if __name__ == "__main__":
         entry(Path(td).resolve())
     for n in NODES:
         exercise(n)
-    failures = "scope account before peer duplicate stale replay ambiguous late mismatch profile profile-id arm delivery lost registration interrupt term disable detached after".split()
+    failures = "scope account before peer duplicate stale replay ambiguous late mismatch profile profile-id arm delivery lost registration interrupt term disable detached after version-drift duration-drift".split()
     for k in failures:
         exercise("node1", k)
     print(

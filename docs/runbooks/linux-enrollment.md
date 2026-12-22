@@ -17,7 +17,7 @@ bash ~/.claude/scripts/register-secret-verified.sh --recipe cloudflare-linux-enr
 
 ## 監督側の実測受渡し
 
-`issuer-run/<node>.<challenge>.request` ごとに、担当が同じディレクトリに0600で同名の `.observed` を排他作成する。要求の全キーをそのまま含め、observed_at（読戻し時刻のUnix秒、60秒未満）と facts だけを加える。受入値の生成や決め打ちは禁止。管理画面と実機の照合結果のみを使う。同一OS利用者による証跡なので、独立した署名やAPIによる自動照会の証明にはならない。Service Tokenの管理IDだけを用い、Client IDや秘密、応答本文は記入しない。
+`issuer-run/<node>.<challenge>.request` ごとに、担当が同じディレクトリに0600で同名の `.observed` を排他作成する。要求の全キーをそのまま含め、observed_at（読戻し時刻のUnix秒、60秒未満）と facts だけを加える。同一ディレクトリ内の所有者専用一時ファイルに書込みを終え、既存ファイルを置換しないアトミックなリネームで公開する。受入値の生成や決め打ちは禁止。管理画面と実機の照合結果のみを使う。同一OS利用者による証跡なので、独立した署名やAPIによる自動照会の証明にはならない。Service Tokenの管理IDだけを用い、Client IDや秘密、応答本文は記入しない。
 
 |段階|監督が実際に照合する facts|待機上限|
 |---|---|---|
@@ -33,6 +33,6 @@ bash ~/.claude/scripts/register-secret-verified.sh --recipe cloudflare-linux-enr
 ## 中断と撤収
 
 - claimだけが残れば発行結果不明。新規発行禁止。正規の会社一覧で今回の名称と作成時刻を照合。無関係な資格に触れない。
-- `.issued` があり `.closed` がない場合は、監督が新規関連付けだけを解除してから、同一のシェル入口で `action=close` を指定する。登録要求、資格の再発行、再送、有効化、更新期間の変更は禁止。無効化は記録したUUIDの同一性を確認して実行し、無効の読戻しと解除に限定する。強制終了やCLI障害時に自動停止を保証しない。
+- `.issued` があり `.closed` がない場合は、監督が新規関連付けだけを解除してから、同一のシェル入口で `action=close` を指定する。登録要求、資格の再発行、再送、有効化、更新期間の変更は禁止。無効化前に発行記録と時刻、UUID・名前・作成日時・Client IDのハッシュを照合する。版や期間の変更は同じ資格の無効化を妨げず、最終受入を拒否する。本人性の不一致やCLI障害・標準エラー出力時はAPIの無効化を保証できないため、管理画面の担当は登録許可の解除と当該資格の停止確認を直ちに行う。強制終了やCLI障害時に自動停止を保証しない。
 - 失敗端末は自動で再開しない。閉鎖だけでは次機の条件を満たさない。新規の専用端末登録、設定ファイル、パッケージの撤収対象を現物と突合し、既存設定の削除を避ける。登録後のmdm.xmlは無効資格を含むため保護を維持。設定削除・再登録は別判断。
 - [Linux配布](https://developers.cloudflare.com/cloudflare-one/tutorials/deploy-client-headless-linux/)、[資格管理](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)、[更新API](https://developers.cloudflare.com/api/zero-trust/access/service-tokens/methods/update/)、[TPMの前提](https://developers.cloudflare.com/cloudflare-one/team-and-resources/devices/cloudflare-one-client/deployment/mdm-deployment/hardware-backed-registration/)を参照。

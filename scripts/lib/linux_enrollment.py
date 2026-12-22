@@ -71,12 +71,21 @@ def target(run, argv):
     )
     require(t["home"] == str(Path.home()) and t["repo"] == run.repo and t["profile"] != "default")
     require(all(k in t["pins"] for k in t["cli"]) and len(t["pins"]) == 7)
+    verify_cli(t)
+    return t, node, action
+
+
+def verify_cli(t):
     for file, pin in t["pins"].items():
         f = Path(file)
         st = f.lstat()
         require(f.resolve(strict=True) == f and stat.S_ISREG(st.st_mode) and not st.st_mode & 0o022)
         require(st.st_uid in (0, os.getuid()) and sha256(f.read_bytes()).hexdigest() == pin)
-    return t, node, action
+        for d in f.parents:
+            parent = d.lstat()
+            require(stat.S_ISDIR(parent.st_mode) and parent.st_uid in (0, os.getuid()))
+            # A root-owned sticky temp directory protects the next (owned) component.
+            require(not parent.st_mode & 0o022 or (parent.st_uid == 0 and parent.st_mode & stat.S_ISVTX))
 
 
 def private_json(path, obj):
@@ -190,6 +199,7 @@ class Session:
         env = dict(self.env, CLOUDFLARE_TELEMETRY_DISABLED="1", CLOUDFLARE_AUTH_USE_KEYRING="true")
         if cmd[0] != "auth":
             env["CLOUDFLARE_ACCOUNT_ID"] = self.t["account"]
+        verify_cli(self.t)
         doc = parse(call(self.t["cli"] + list(cmd), env))
         if isinstance(doc, dict) and "result" in doc:
             require(doc.get("success") is True and doc.get("errors") == [])
@@ -214,12 +224,15 @@ class Session:
     def tokens(self, *args):
         return self.cf("zero-trust", "access", "service-tokens", *args, "--profile", self.t["profile"])
 
-    def bound(self, row):
+    def same_credential(self, row):
         require(row["name"] == self.name and uid(row["id"]) == self.rcpt["id"])
         require(timestamp(row["created_at"]) == self.rcpt["created"])
+        require(sha256(nonempty(row["client_id"]).encode()).hexdigest() == self.rcpt["client_hash"])
+
+    def bound(self, row):
+        self.same_credential(row)
         require(row["duration"] in ("15m", "15m0s", "0h15m0s", "900s"))
         require(type(row["client_secret_version"]) is int and row["client_secret_version"] == 1)
-        require(sha256(nonempty(row["client_id"]).encode()).hexdigest() == self.rcpt["client_hash"])
 
     def check(self, enabled):
         row = self.tokens("get", self.rcpt["id"])
@@ -243,7 +256,7 @@ class Session:
             deadline=expires(row),
         )
         self.bound(row)
-        require(started - 5 <= self.rcpt["created"] <= time.time() + 5)
+        require(started - 5 <= self.rcpt["created"] <= min(started + 30, time.time() + 5))
         require(started + 90 < expires(row) <= self.rcpt["created"] + 900)
         private_json(self.record, self.rcpt)
         require(row["enabled"] is False)
@@ -260,11 +273,13 @@ class Session:
         require(self.rcpt is None or saved == self.rcpt)
         self.rcpt = saved
         row = self.tokens("get", uid(saved["id"]))
-        self.bound(row)
-        require(type(row["enabled"]) is bool)
-        if row["enabled"] or os.path.lexists(self.attempt):
+        # Disable the identical object even if mutable fields no longer pass acceptance.
+        self.same_credential(row)
+        if os.path.lexists(self.attempt) or row.get("enabled") is not False:
             self.tokens("update", saved["id"], "--name", self.name, "--enabled=false")
         self.check(False)
+        self.bound(row)
+        require(type(row["enabled"]) is bool and expires(row) <= saved["deadline"])
 
     def channel(self):
         alias, user, arch, host, ip = self.t["hosts"][self.node]
