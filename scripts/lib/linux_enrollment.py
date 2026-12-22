@@ -255,10 +255,11 @@ class Session:
             created=timestamp(row["created_at"]),
             deadline=expires(row),
         )
+        # Save the attributable receipt before acceptance checks so cleanup can reconcile it.
+        private_json(self.record, self.rcpt)
         self.bound(row)
         require(started - 5 <= self.rcpt["created"] <= min(started + 30, time.time() + 5))
         require(started + 90 < expires(row) <= self.rcpt["created"] + 900)
-        private_json(self.record, self.rcpt)
         require(row["enabled"] is False)
         live = self.check(False)
         require(expires(live) == expires(row) and live["client_id"] == row["client_id"])
@@ -277,7 +278,11 @@ class Session:
         self.same_credential(row)
         if os.path.lexists(self.attempt) or row.get("enabled") is not False:
             self.tokens("update", saved["id"], "--name", self.name, "--enabled=false")
-        self.check(False)
+        closed = self.tokens("get", saved["id"])
+        self.same_credential(closed)
+        require(closed["enabled"] is False and expires(closed) <= saved["deadline"])
+        self.bound(closed)
+        # A prior anomaly still vetoes acceptance even if the update normalized it.
         self.bound(row)
         require(type(row["enabled"]) is bool and expires(row) <= saved["deadline"])
 

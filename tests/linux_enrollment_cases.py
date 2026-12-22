@@ -124,6 +124,7 @@ class Fake:
         self.t, self.pin = make(d)
         self.service = None
         self.ops = []
+        self.closure_read = []
         self.uuid = str(uuid4())
         self.base = d / "issuer-run"
 
@@ -223,7 +224,7 @@ class Fake:
             assert cmd[5:-2] in (["--name", name, "--enabled=true"], ["--name", name, "--enabled=false"])
             state = cmd[-3] == "--enabled=true"
             self.ops.append("enable" if state else "disable")
-            if state or self.fail != "disable":
+            if state or self.fail not in ("disable", "drift-ignore"):
                 self.service["enabled"] = state
             if state and self.fail == "lost":
                 raise TimeoutError(SECRET)
@@ -232,7 +233,7 @@ class Fake:
         row = self.service.copy()
         if self.fail == "mismatch":
             row["client_id"] = "different"
-        if self.fail == "version-drift" and "enable" in self.ops:
+        if self.fail in ("version-drift", "drift-ignore") and "enable" in self.ops:
             row["client_secret_version"] = 2
         if self.fail == "duration-drift" and "enable" in self.ops:
             row["duration"] = "different"
@@ -276,7 +277,7 @@ class Fake:
                 raise KeyboardInterrupt()
             if self.fail == "term":
                 signal.raise_signal(signal.SIGTERM)
-        if phase in ("detached", "after") and self.fail != "disable":
+        if phase in ("detached", "after") and self.fail not in ("disable", "drift-ignore"):
             assert self.service["enabled"] is False
         if self.fail == phase:
             facts["unexpected"] = 1
@@ -290,6 +291,24 @@ class Fake:
     def exercise(self, action="enroll"):
         target = runpy.run_path(str(CODE))["execute"].__globals__
         target.update(TARGET=self.pin, call=self.call, private_json=self.write)
+        session = target["Session"]
+        get_tokens = session.tokens
+        seen = self.closure_read
+
+        class Receipt(dict):
+            def __getitem__(self, key):
+                value = super().__getitem__(key)
+                if key == "enabled":
+                    seen.append(value)
+                return value
+
+        def track_read(job, *cmd):
+            row = get_tokens(job, *cmd)
+            if cmd[0] == "get" and "disable" in self.ops:
+                return Receipt(row)
+            return row
+
+        session.tokens = track_read
         o = io.StringIO()
         with (
             patch.dict(
@@ -340,9 +359,12 @@ def exercise(node, fail=""):
             if fail in ("registration", "interrupt", "term", "disable", "lost", "detached", "after"):
                 assert f.ops == ["create", "deliver", "enable", "disable"], fail
                 assert any(json.loads(p.read_bytes())["step"] == "detached" for p in f.base.glob("*.request"))
-            if fail in ("version-drift", "duration-drift"):
+            if fail == "late":
+                assert (f.base / (node + ".issued")).is_file()
+            if fail in ("version-drift", "duration-drift", "drift-ignore"):
                 assert f.ops == ["create", "deliver", "enable", "disable"], fail
-                assert f.service["enabled"] is False
+                assert f.closure_read == [fail == "drift-ignore"], fail
+                assert f.service["enabled"] is (fail == "drift-ignore")
                 assert not (f.base / (node + ".closed")).exists()
             if fail == "disable":
                 assert not (f.base / (node + ".closed")).exists()
@@ -361,7 +383,7 @@ if __name__ == "__main__":
         entry(Path(td).resolve())
     for n in NODES:
         exercise(n)
-    failures = "scope account before peer duplicate stale replay ambiguous late mismatch profile profile-id arm delivery lost registration interrupt term disable detached after version-drift duration-drift".split()
+    failures = "scope account before peer duplicate stale replay ambiguous late mismatch profile profile-id arm delivery lost registration interrupt term disable detached after version-drift duration-drift drift-ignore".split()
     for k in failures:
         exercise("node1", k)
     print(
