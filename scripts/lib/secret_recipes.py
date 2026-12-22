@@ -837,6 +837,19 @@ def main(argv):
 
     for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(s, on_signal)
+    # No stdin secret prompt, work files or default storage for this destination.
+    if (run.recipe_name == "cloudflare-linux-enrollment"
+            or run.recipe.get("kind") == "cloudflare-linux-enrollment"
+            or any(a == "--recipe" and b == "cloudflare-linux-enrollment" for a, b in zip(argv, argv[1:]))):
+        run.env = ""
+        try:
+            runpy.run_path(os.path.join(HERE, "linux_enrollment.py"))["execute"](run, argv)
+            return 0
+        except (Exception, KeyboardInterrupt, SystemExit):
+            run.detail = ""
+            run.ledger("deny", "linux-enrollment-stopped")
+            print("STOP: Linux enrollment unconfirmed. Check issuance and closure before retry.", file=sys.stderr)
+            return 1
     if run.recipe_name == "cloudflare-tunnel-vault" or run.recipe.get("kind") == "cloudflare-tunnel-vault":
         return tunnel_vault(run, argv)
     work = tempfile.mkdtemp(prefix="register-secret.")
