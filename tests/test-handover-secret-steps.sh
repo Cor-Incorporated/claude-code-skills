@@ -129,6 +129,12 @@ for name, r in sorted(book.items()):
             runpy.run_path(adapter)["contract"](name, r)
         except Exception:
             print("%s: tunnel or vault binding differs from the enforcing adapter" % name)
+    elif name == "cloudflare-linux-enrollment" or kind == "cloudflare-linux-enrollment":
+        try:
+            adapter = os.path.join(os.path.dirname(module_path), "linux_enrollment.py")
+            runpy.run_path(adapter)["contract"](name, r)
+        except Exception:
+            print("%s: Linux enrollment binding differs from the enforcing adapter" % name)
     elif kind in ("network", "slack-oauth-code"):
         req, ctrl = r.get("request") or {}, r.get("control") or {}
         u = urllib.parse.urlsplit(req.get("url", "").replace("{", "").replace("}", ""))
@@ -216,11 +222,17 @@ json.dump(book, open(sys.argv[2].replace("nocontrol", "badkeep"), "w"))
 book = json.load(open(sys.argv[1]))
 book["recipes"]["google-drive-oauth-code"]["hosts"].append("example.invalid")
 json.dump(book, open(sys.argv[2].replace("nocontrol", "baddrive"), "w"))
+book = json.load(open(sys.argv[1]))
+book["recipes"]["cloudflare-linux-enrollment"]["destination"] = "other"
+json.dump(book, open(sys.argv[2].replace("nocontrol", "badlinux"), "w"))
 PY
 printf '    bash ~/.claude/scripts/register-secret-verified.sh --recipe github-oauth-v9 A B o/r\n' >"$SB/unknown.md"
 r1="$(recipes "$SB/nocontrol.json" "$SB/none.md")"; r2="$(recipes "$RECIPES" "$SB/unknown.md")"; r3="$(recipes "$SB/badcond.json" "$SB/none.md")"
 r4="$(recipes "$SB/badaccess.json" "$SB/none.md")"; r5="$(recipes "$SB/badkeep.json" "$SB/none.md")"
 r6="$(recipes "$SB/baddrive.json" "$SB/none.md")"
+r7="$(recipes "$SB/badlinux.json" "$SB/none.md")"
+[[ "$r7" == *"cloudflare-linux-enrollment: Linux enrollment binding differs from the enforcing adapter"* ]] \
+  && ok "S4 refuses a Linux enrollment destination change" || bad "S4 enrollment mutation" "${r7:-green}"
 [[ "$r1" == *"github-oauth: no negative control"* && "$r2" == *"unknown recipe github-oauth-v9"* \
    && "$r3" == *"slack-oauth: the control condition is empty or has unknown keys"* && "$r3" == *"github-oauth: the pass condition is empty or has unknown keys"* \
    && "$r4" == *"access-service-token: Access recipe differs from its enforcing three-origin/retired-f contract"* \

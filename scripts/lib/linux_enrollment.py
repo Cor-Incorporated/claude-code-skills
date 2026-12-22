@@ -36,9 +36,7 @@ def read_file(path):
     return path.read_bytes()
 
 
-def target(run, argv):
-    node, action = run.params["node"], run.params["action"]
-    require(action in ("enroll", "close"))
+def contract(name, recipe):
     expected = dict(
         kind=RECIPE,
         names=["CF_LINUX_ENROLLMENT"],
@@ -46,9 +44,21 @@ def target(run, argv):
         params=["node", "action"],
         destination="new-root-only-mdm",
         target_sha256=TARGET,
-        evidence=run.recipe["evidence"],
+        evidence=recipe["evidence"],
     )
-    require(run.recipe == expected and expected["evidence"])
+    require(
+        name == RECIPE
+        and recipe == expected
+        and isinstance(expected["evidence"], str)
+        and expected["evidence"].startswith("https://developers.cloudflare.com/")
+    )
+    return expected
+
+
+def target(run, argv):
+    node, action = run.params["node"], run.params["action"]
+    require(action in ("enroll", "close"))
+    expected = contract(run.recipe_name, run.recipe)
     args = [
         "--recipe",
         RECIPE,

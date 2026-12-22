@@ -6,6 +6,7 @@ import io
 import json
 import os
 import plistlib
+import resource
 import runpy
 import shlex
 import shutil
@@ -64,6 +65,19 @@ def make(d):
 
 def args(d, node="node1", action="enroll"):
     return ARGS + ["--repo-dir", str(d), "--param", "node=" + node, "--param", "action=" + action]
+
+
+def process_boundary():
+    # Exercise the real process wrapper; the lifecycle fixture replaces it.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    for command in ("echo '[]'; echo x >&2", "echo '[]'; exit 1", "exit 0"):
+        try:
+            M["call"](["/bin/sh", "-c", command], {})
+        except ValueError:
+            continue
+        raise AssertionError("unclean CLI output")
+    assert M["call"](["/bin/sh", "-c", "echo '[]'"], {}) == b"[]\n"
+    print("PASS real subprocess boundary: stderr, nonzero exit and empty output rejected")
 
 
 def entry(tmp):
@@ -379,6 +393,7 @@ def exercise(node, fail=""):
 
 if __name__ == "__main__":
     assert __debug__
+    process_boundary()
     with tempfile.TemporaryDirectory() as td:
         entry(Path(td).resolve())
     for n in NODES:
