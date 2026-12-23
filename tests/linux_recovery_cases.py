@@ -7,7 +7,6 @@ import json
 import os
 import runpy
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -15,6 +14,7 @@ import time
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -60,6 +60,8 @@ class Trial(base["Fake"]):
         self.clock = int(time.time())
         self.previous = str(uuid4())
         self.seen = []
+        self.steps = []
+        self.received = []
         self.parent = d / "mock-linux/cloudflare-warp"
         self.parent.mkdir(mode=0o700, parents=True)
         self.mdm = self.parent / "mdm.xml"
@@ -87,8 +89,8 @@ class Trial(base["Fake"]):
                     self.parent.stat().st_ino,
                     st.st_ino,
                     st.st_size,
-                    None,
-                    None,
+                    st.st_mtime_ns,
+                    st.st_ctime_ns,
                 )
             ).encode()
         )
@@ -134,7 +136,7 @@ class Trial(base["Fake"]):
                     when = self.created + 10
                 write(f.with_suffix(".observed"), dict(req, observed_at=when, facts=facts))
         self.grant = dict(
-            decision="preserve-unknown-and-enroll-once",
+            decision="preserve-unknown-mdm-after-verified-nonuse-once",
             owner_reference="synthetic-owner",
             review_reference="" if fail == "no-review" else "synthetic-review",
             cause="timeout" if fail == "claimed-timeout" else "unanswered-arm-unresolved",
@@ -146,7 +148,7 @@ class Trial(base["Fake"]):
                 coverage="filtered" if fail == "partial" else "full-token-lifecycle",
                 activations=1 if fail == "activation-history" else 0,
                 uses=None if fail == "unknown-use" else 0,
-                renewals=0,
+                renewals=1 if fail == "renewal-history" else 0,
             ),
             order=list(self.t["hosts"]),
             node="node2" if fail == "other-node" else self.node,
@@ -157,6 +159,8 @@ class Trial(base["Fake"]):
             valid_from=self.clock - 60,
             valid_until=self.clock + 1200 if fail != "expired" else self.clock - 1,
         )
+        if fail == "old-decision":
+            self.grant["decision"] = "preserve-unknown-and-enroll-once"
         if fail == "bad-order":
             self.grant["order"].pop()
         history = self.grant["history"]
@@ -186,6 +190,9 @@ class Trial(base["Fake"]):
             first.claim.write_bytes(first.claim.read_bytes() + b" ")
         if fail == "metadata-drift":
             self.mdm.write_bytes(self.original + b" ")
+        if fail == "same-size":
+            self.mdm.write_bytes(b"x" * len(self.original))
+            os.utime(self.mdm, ns=(st.st_atime_ns, st.st_mtime_ns - 2_000_000_000))
         if fail == "old-mode":
             self.mdm.chmod(0o640)
         if fail == "link":
@@ -327,6 +334,8 @@ class Trial(base["Fake"]):
             return self.dispatch("enroll", n)
 
     def write(self, path, obj):
+        if path.suffix == ".request":
+            self.steps.append(obj["step"])
         if path.suffix == ".request" and (
             obj["step"] in ("registration", "after") or (self.node != "node1" and obj["step"] != "detached")
         ):
@@ -401,6 +410,8 @@ class Trial(base["Fake"]):
                 )
                 if self.fail == "arm":
                     facts["other_policy_ids"] = ["unexpected"]
+                if self.fail == "unknown-arm-prior":
+                    del facts["prior_unused_confirmed"]
                 if self.fail == "unknown-new":
                     del facts["issued_unused_confirmed"]
         write(
@@ -437,7 +448,7 @@ class Trial(base["Fake"]):
                 last_seen_at=stamp(self.created) if self.fail == "prior-use" else None,
                 enabled=self.fail == "still-enabled",
             )
-            if self.fail == "unknown-prior":
+            if self.fail == "old-field-absent":
                 del old["last_seen_at"]
             return json.dumps(old).encode()
         if self.fail == "used-new" and "get" in args and "deliver" in self.ops:
@@ -449,6 +460,69 @@ class Trial(base["Fake"]):
                 row.setdefault("last_seen_at", None)
             return json.dumps(row).encode()
         return output
+
+    def run_receiver(self, ns, argv, data):
+        # Remap every absolute path in the receiver. No host probes or process changes.
+        root = self.parent.parent
+
+        def path(name):
+            if name == "/sys/class/tpm/tpm0/tpm_version_major":
+                return SimpleNamespace(read_text=lambda: "1" if self.fail == "no-tpm" else "2")
+            assert name in (
+                "/var/lib/cloudflare-warp",
+                "/var",
+                "/var/lib",
+                "/etc/systemd/system",
+                "/usr/lib/systemd/system",
+                "/run/systemd/system",
+            )
+            if name == "/var/lib/cloudflare-warp":
+                return self.parent
+            if name in ("/var", "/var/lib"):
+                return root
+            return root / name.lstrip("/")
+
+        def exists(name):
+            if name in ("/usr/bin/warp-cli", "/usr/bin/warp-svc"):
+                return self.fail == "existing-cli"
+            assert Path(name).is_relative_to(root)
+            if str(name).endswith("/warp-svc.service"):
+                return self.fail == "existing-unit"
+            return os.path.lexists(name)
+
+        def host(args, **kwargs):
+            assert kwargs["check"] and kwargs["capture_output"] and kwargs["stdin"] == subprocess.DEVNULL
+            if args[0] == "/usr/sbin/ip":
+                assert args[1:] == ["-j", "-4", "addr", "show", "dev", "tailscale0"]
+                ip = "192.0.2.99" if self.fail == "wrong-ip" else "192.0.2.1"
+                result = json.dumps([dict(addr_info=[dict(local=ip)])]).encode()
+            else:
+                assert args == ["/usr/bin/dpkg-query", "-W", "-f=${Package}\n"]
+                result = b"cloudflare-mesh\n" if self.fail == "existing-package" else b"bash\n"
+            return subprocess.CompletedProcess(args, 0, result, b"")
+
+        def handoff(*parts):
+            self.received.append(parts[3]["operation"])
+            real_handoff(*parts)
+
+        real_handoff = ns["handoff"]
+        fake_os = SimpleNamespace(**vars(os))
+        fake_os.path = SimpleNamespace(lexists=exists, samestat=os.path.samestat)
+        fake_os.environ = {"SUDO_USER": "other" if self.fail == "wrong-user" else "example"}
+        fake_os.geteuid = lambda: 0
+        fake_os.umask = lambda mode: None
+        fake_os.uname = lambda: SimpleNamespace(nodename="node1", machine="x86_64")
+        ns.update(
+            os=fake_os,
+            Path=path,
+            handoff=handoff,
+            resource=SimpleNamespace(RLIMIT_CORE=0, setrlimit=lambda *_: None),
+            subprocess=SimpleNamespace(DEVNULL=subprocess.DEVNULL, run=host),
+            sys=SimpleNamespace(
+                argv=["-c", *argv], platform="linux", stdin=SimpleNamespace(buffer=io.BytesIO(data))
+            ),
+        )
+        ns["main"]()
 
     def remote(self, args, data):
         import shlex
@@ -466,7 +540,7 @@ class Trial(base["Fake"]):
         assert all(x not in repr(args) for x in (OLD, PRIOR_SECRET, base["CID"], base["SECRET"]))
         code = cmd[6]
         compile(code, "receiver", "exec")
-        # Call only the filesystem part on a local temp directory. Model root metadata.
+        # Exercise main with local-only host facts and the actual filesystem handoff.
         ns = {}
         exec(code.split("try:main()")[0], ns)
         header, body = data.split(b"\n", 1)
@@ -486,11 +560,17 @@ class Trial(base["Fake"]):
 
         def metadata(path):
             st = original(path)
-            row = list(st)
-            row[stat.ST_UID], row[stat.ST_GID] = (0, 0)
-            if self.fail == "bad-owner" and path == self.mdm:
-                row[stat.ST_UID] = 9999
-            return os.stat_result(row)
+            # A positional stat_result loses nanoseconds. Keep the real filesystem values.
+            info = SimpleNamespace(**{k: getattr(st, k) for k in dir(st) if k.startswith("st_")})
+            info.st_uid = info.st_gid = 0
+            if path == self.mdm:
+                if self.fail == "bad-owner":
+                    info.st_uid = 9999
+                elif self.fail == "mtime-only":
+                    info.st_mtime_ns += 1
+                elif self.fail == "ctime-only":
+                    info.st_ctime_ns += 1
+            return info
 
         def isolate(a, b):
             if self.fail == "isolate-error":
@@ -525,7 +605,7 @@ class Trial(base["Fake"]):
                 patch.object(io, "open", descriptor_only),
                 patch("builtins.open", descriptor_only),
             ):
-                ns["handoff"](self.parent, "example-team", self.label + "-posture", meta, body)
+                self.run_receiver(ns, cmd[7:], data)
         except (OSError, ValueError):
             raise ValueError("fixture receiver rejected") from None
         if op == "isolate" and self.fail == "isolate-lost":
@@ -607,15 +687,22 @@ class Trial(base["Fake"]):
 DENY_LOCAL = (
     "not-adopted missing self-edited book-only code-only expired other-node unclosed activated "
     "not-disabled attached foreign-profile tamper ledger-unavailable redirect locked peer-open "
-    "peer-failed peer-recovery already-accepted late-arm interrupted no-review claimed-timeout partial unknown-use activation-history bad-order wrong-report changed-report missing-report"
+    "peer-failed peer-recovery already-accepted late-arm interrupted no-review claimed-timeout old-decision partial unknown-use activation-history renewal-history bad-order wrong-report changed-report missing-report"
 ).split()
+HOST_DENY = "no-tpm wrong-ip wrong-user existing-cli existing-unit existing-package".split()
+PREFLIGHT = (
+    HOST_DENY
+    + (
+        "scope account peer still-enabled metadata-drift foreign-file hardlink bad-owner old-mode link "
+        "prior-recovery prior-use old-field-absent same-size mtime-only ctime-only"
+    ).split()
+)
 DENY_CREATE = (
-    "still-enabled metadata-drift foreign-file hardlink bad-owner duplicate old-mode link "
-    "prior-recovery not-ready prior-registration prior-use unknown-prior installed concurrent drift isolate-error isolate-lost custody-missing custody-duplicate"
+    "duplicate not-ready prior-registration unknown-prior installed concurrent drift isolate-error isolate-lost custody-missing custody-duplicate"
 ).split()
 DENY_ENABLE = (
     "ambiguous omitted-last-seen policy response-lost arm after-swap custody-drift late-trace "
-    "claim-drift activation-drift late-edit expired-while-waiting used-new unknown-new stale-arm "
+    "claim-drift activation-drift late-edit expired-while-waiting used-new unknown-arm-prior unknown-new stale-arm "
     "changed-answer changed-request issued-missing issued-duplicate"
 ).split()
 DENY_ACCEPT = "registration lost disable detached after forged-closed final-missing final-duplicate proof-missing proof-duplicate device-change device-mismatch host-mismatch no-device typed".split()
@@ -637,6 +724,14 @@ def test(fail):
         assert result == int(bool(fail)), fail
         if fail != "late-trace":
             assert snapshot(t.base) == original
+        if fail in PREFLIGHT:
+            assert not t.ops and not t.out.exists() and not t.saved.exists(), fail
+            assert "recovery-reserved" not in t.log.read_text() and not t.steps, fail
+            if fail in HOST_DENY:
+                assert not t.received, fail
+            elif fail in ("same-size", "mtime-only", "ctime-only"):
+                assert t.received == ["inspect"] and t.mdm.stat().st_ino == old_inode, fail
+            return
         if fail in DENY_LOCAL:
             assert not t.seen, fail
         if fail in DENY_LOCAL + DENY_CREATE:
@@ -676,6 +771,7 @@ def test(fail):
             receipt = json.loads((t.out / "node1.closed").read_bytes())
             assert receipt == dict(accepted=not fail, disabled=True, detached=True), fail
         if not fail:
+            assert t.received == ["inspect", "isolate", "install", "verify"]
             assert t.saved.read_bytes() == t.original and t.mdm.read_bytes() != t.original
             log = (t.d / ".claude/hooks/ledger/guard-ledger.jsonl").read_text()
             assert "recovery-reserved" in log and "disabled-recovery-node1" in log
@@ -839,37 +935,156 @@ def progression():
     )
 
 
+def close_without_admission():
+    # Only the independently attributable new credential may be disabled after a crash.
+    for missing in ("approval", "history", "first", "all"):
+        with tempfile.TemporaryDirectory() as raw:
+            t = Trial(Path(raw).resolve(), "disable")
+            assert t.dispatch() == 1 and t.service["enabled"] is True
+            t.fail = ""
+            t.offset = 1201
+            for kind, path in (
+                ("approval", t.approval),
+                ("history", t.base / "history-node1.json"),
+                ("first", t.base / "node1.issued"),
+            ):
+                if missing in (kind, "all"):
+                    path.unlink()
+            original = snapshot(t.base)
+            assert t.dispatch() == 1
+            assert t.dispatch("recover-close") == 0 and not t.service["enabled"], missing
+            assert t.ops == ["create", "deliver", "enable", "disable", "disable"]
+            assert json.loads((t.out / "node1.closed").read_bytes()) == dict(
+                accepted=False, disabled=True, detached=True
+            )
+            assert "enrollment-proof-" not in t.log.read_text()
+            assert t.dispatch("enroll", "node2") == 1
+            (t.out / "node1.closed").unlink()
+            assert t.dispatch("recover-close") == 1 and t.ops.count("disable") == 2
+            assert snapshot(t.base) == original and not t.read_attempts
+    with tempfile.TemporaryDirectory() as raw:
+        t = Trial(Path(raw).resolve(), "disable")
+        assert t.dispatch() == 1 and t.service["enabled"]
+        t.fail = ""
+
+        def deny():
+            ops = t.ops.copy()
+            assert t.dispatch("recover-close") == 1 and ops == t.ops and t.service["enabled"]
+
+        for p in (t.out / "reserved", t.out / "node1.claim", t.out / "node1.issued"):
+            raw = p.read_bytes()
+            p.unlink()
+            deny()
+            altered = json.loads(raw)
+            if p.name == "reserved":
+                altered["prior_id_sha256"] = digest(b"wrong")
+            elif p.suffix == ".claim":
+                altered["start"] -= 1
+            else:
+                altered["id"] = t.previous
+            write(p, altered)
+            deny()
+            p.write_bytes(raw)
+        log = t.log.read_bytes()
+        for marker in (b"recovery-issued-", b"recovery-reserved-"):
+            (line,) = [x for x in log.splitlines(keepends=True) if marker in x]
+            t.log.write_bytes(log.replace(line, b""))
+            deny()
+            t.log.write_bytes(log + line)
+            deny()
+            t.log.write_bytes(log)
+        t.fail = "account"
+        deny()
+        t.fail = ""
+        original = t.service["name"]
+        t.service["name"] = "different"
+        deny()
+        t.service["name"] = original
+        assert t.dispatch("recover-close") == 0 and not t.service["enabled"]
+    print("PASS close-only: admission losses=4 attribution refusals=12 no acceptance or replay")
+
+
+def linux_no_replace():
+    if sys.platform != "linux":
+        return
+    ns = {}
+    exec(api["RECOVERY_RECEIVE"].split("try:main()")[0], ns)
+    with tempfile.TemporaryDirectory() as tmp:
+        a, b = (Path(tmp) / name for name in ("src", "dst"))
+        a.mkdir()
+        b.mkdir()
+        before = (a.stat().st_ino, b.stat().st_ino)
+        try:
+            ns["isolate"](a, b)
+        except ValueError:
+            assert before == (a.stat().st_ino, b.stat().st_ino)
+        else:
+            raise AssertionError("existing destination replaced")
+        print("PASS Linux RENAME_NOREPLACE: both directory inodes retained")
+
+
 def mutations():
-    # Mutate only the source copied into the synthetic dispatcher.
-    guards = {
-        "self-edited": "require(sha256(raw).hexdigest() == RECOVERY_APPROVAL)",
-        "tamper": 'require(digest.hexdigest() == approval["first_sha256"])',
-    }
-    src = base["CODE"].read_text()
-    for case, guard in guards.items():
-        assert src.count(guard) == 1
+    # An unrelated exit 1 must not pass. Check the exact boundary crossed in the mutant.
+    def crossed(t, point):
+        if point == "identity":
+            return bool(t.seen)
+        if point == "inspect":
+            return "inspect" in t.received
+        if point == "left-enabled":
+            return "enable" in t.ops and "disable" not in t.ops and t.service["enabled"]
+        return point in t.ops
+
+    arm = "expected = dict(expected, prior_unused_confirmed=True, issued_unused_confirmed=True)"
+    cases = [
+        ("self-edited", "require(sha256(raw).hexdigest() == RECOVERY_APPROVAL)", "require(True)", "identity"),
+        ("tamper", 'require(digest.hexdigest() == approval["first_sha256"])', "require(True)", "identity"),
+        ("partial", 'coverage="full-token-lifecycle"', 'coverage=history["coverage"]', "identity"),
+        ("activation-history", "activations=0,", 'activations=history["activations"],', "identity"),
+        ("unknown-use", "uses=0,", 'uses=history["uses"],', "identity"),
+        ("renewal-history", "renewals=0,", 'renewals=history["renewals"],', "identity"),
+        ("prior-use", 'and old["last_seen_at"] is None', "", "inspect"),
+        ("old-field-absent", 'and old["last_seen_at"] is None', "", "inspect"),
+        ("omitted-last-seen", 'require(row["last_seen_at"] is None)', "require(True)", "deliver"),
+        (
+            "unknown-prior",
+            "prior_unused_confirmed=True,\n                incident=custody(self),",
+            "incident=custody(self),",
+            "create",
+        ),
+        ("unknown-arm-prior", arm, "expected = dict(expected, issued_unused_confirmed=True)", "enable"),
+        ("unknown-new", arm, "expected = dict(expected, prior_unused_confirmed=True)", "enable"),
+        (
+            "forged-closed",
+            "def pending_disable(self):\n        return True",
+            "def pending_disable(self):\n        return super().pending_disable()",
+            "left-enabled",
+        ),
+    ]
+    for case, guard, change, point in cases:
         with tempfile.TemporaryDirectory() as tmp:
-            mutant = Path(tmp) / "mutant.py"
-            mutant.write_text(src.replace(guard, "require(True)"))
-            with patch.dict(base, CODE=mutant):
-                try:
-                    test(case)
-                except AssertionError as err:
-                    assert err.args == (case,), "unrelated test failure"
-                else:
-                    raise AssertionError("missing guard not detected")
-    print("PASS recovery mutations: changed approval, changed original receipts")
+            t = Trial(Path(tmp).resolve(), case)
+            assert t.dispatch() == 1 and not crossed(t, point), case
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Trial(Path(tmp).resolve(), case)
+            src = t.module.read_text()
+            assert src.count(guard) == 1, case
+            t.module.write_text(src.replace(guard, change))
+            t.dispatch()
+            assert crossed(t, point), (case, point, t.ops)
+    print(f"PASS recovery mutations: {len(cases)} guarded and mutated boundary pairs")
 
 
 if __name__ == "__main__":
     assert __debug__
     progression()
     test("")
-    for failure in DENY_LOCAL + DENY_CREATE + DENY_ENABLE + DENY_ACCEPT:
+    for failure in DENY_LOCAL + PREFLIGHT + DENY_CREATE + DENY_ENABLE + DENY_ACCEPT:
         test(failure)
+    close_without_admission()
+    linux_no_replace()
     mutations()
     print(
-        f"PASS recovery: local={len(DENY_LOCAL)} before_create={len(DENY_CREATE)} before_enable={len(DENY_ENABLE)} before_accept={len(DENY_ACCEPT)}"
+        f"PASS recovery: local={len(DENY_LOCAL)} preflight={len(PREFLIGHT)} before_create={len(DENY_CREATE)} before_enable={len(DENY_ENABLE)} before_accept={len(DENY_ACCEPT)}"
     )
     print("PASS one follow-up, originals unchanged, peer blocked, no repeat, closure only, private ledger")
     print("PASS quarantine: opaque inode retained, no content reads, no restore on failure")

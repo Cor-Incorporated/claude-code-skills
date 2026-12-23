@@ -736,7 +736,7 @@ def decision(first):
             "order",
         }
     )
-    require(grant["decision"] == "preserve-unknown-and-enroll-once")
+    require(grant["decision"] == "preserve-unknown-mdm-after-verified-nonuse-once")
     require(grant["cause"] == "unanswered-arm-unresolved")
     require(nonempty(grant["owner_reference"]) != nonempty(grant["review_reference"]))
     require(grant["node"] == first.node and grant["target_sha256"] == TARGET)
@@ -796,7 +796,8 @@ def established(job):
 
 def custody(job):
     return dict(
-        job.binding,
+        approval_sha256=job.binding["approval_sha256"],
+        first_sha256=job.binding["first_sha256"],
         metadata=job.grant["metadata"],
         disposition="isolated-never-restore",
     )
@@ -848,29 +849,32 @@ class Witnessed(Session):
         super().match_observation(step, actual, expected)
 
 
-class Recovery(Witnessed):
-    """Inherit issuance, live observations and mandatory shutdown. Never reopen the original."""
+class RecoveryRecord(Witnessed):
+    """Attribute a single follow-up without relying on the continued availability of its admission files."""
 
-    def __init__(self, first, grant, run):
+    def __init__(self, first, binding):
         super().__init__(first.t, first.node)
-        self.run = run
-        self.first, self.grant = first, grant
+        self.binding = dict(
+            approval_sha256=digest_text(RECOVERY_APPROVAL),
+            target_sha256=TARGET,
+            node=self.node,
+            first_sha256=digest_text(binding["first_sha256"]),
+            prior_id_sha256=digest_text(binding["prior_id_sha256"]),
+            prior_client_hash=digest_text(binding["prior_client_hash"]),
+        )
+        same(binding, self.binding)
+        self.rule = "recovery-reserved-" + binding["first_sha256"]
         self.base = first.base / ("recovery-" + self.node)
         self.claim, self.record, self.closed, self.attempt = (
             self.base / path.name for path in (self.claim, self.record, self.closed, self.attempt)
         )
         self.name = f"enroll6-{self.node}-r1-only"
         self.profile = f"enroll6-{self.node}-r1-posture"
-        self.binding = dict(approval_sha256=RECOVERY_APPROVAL, first_sha256=grant["first_sha256"])
-        self.new_hash = None
-
-    def receiver(self):
-        return RECOVERY_RECEIVE
 
     def bind_issue(self):
         # Retain the exact pair used for audit, including across an auth refresh.
         self.snapshot = {p: read_file(p) for p in (self.claim, self.record)}
-        h = sha256(RECOVERY_APPROVAL.encode())
+        h = sha256(fingerprint(self.binding).encode())
         for data in self.snapshot.values():
             h.update(sha256(data).digest())
         self.issued_marker = "recovery-issued-" + h.hexdigest()
@@ -878,7 +882,8 @@ class Recovery(Witnessed):
         if self.rcpt is None:
             self.rcpt = saved
         same(saved, self.rcpt)
-        require(uid(saved["id"]) != self.grant["prior_id"])
+        require(fingerprint(uid(saved["id"])) != self.binding["prior_id_sha256"])
+        require(digest_text(saved["client_hash"]) != self.binding["prior_client_hash"])
 
     def unchanged(self):
         for path, data in self.snapshot.items():
@@ -888,6 +893,58 @@ class Recovery(Witnessed):
         if hasattr(self, "snapshot"):
             self.unchanged()
         super().disable()
+
+
+class CloseOnly(RecoveryRecord):
+    """Never consult admission history, create, enable or seal a success."""
+
+    def verify_origin(self, home):
+        private_dir(self.base)
+        require(not os.path.lexists(self.closed))
+        self.unchanged()
+        require(read_file(self.base / "reserved") == self.reserved)
+        audit_count(home, self.rule, 1)
+        audit_count(home, self.issued_marker, 1)
+        for action in ("recover", "recover-close"):
+            audit_count(home, final_rule(self, action), 0)
+
+    def tokens(self, *args):
+        ident = self.rcpt["id"]
+        require(args in (("get", ident), ("update", ident, "--name", self.name, "--enabled=false")))
+        self.verify_origin(self.home)
+        return super().tokens(*args)
+
+    def reconcile(self, home):
+        self.home = home
+        self.reserved = json.dumps(self.binding, sort_keys=True).encode()
+        self.bind_issue()
+        issue_receipt(self)
+        self.verify_origin(home)
+        self.identity()
+        self.lifecycle("close")
+
+
+class Recovery(RecoveryRecord):
+    """Inherit issuance, live observations and mandatory shutdown. Never reopen the original."""
+
+    def __init__(self, first, grant, run):
+        super().__init__(
+            first,
+            dict(
+                approval_sha256=RECOVERY_APPROVAL,
+                target_sha256=TARGET,
+                node=first.node,
+                first_sha256=grant["first_sha256"],
+                prior_id_sha256=fingerprint(grant["prior_id"]),
+                prior_client_hash=first.rcpt["client_hash"],
+            ),
+        )
+        self.run = run
+        self.first, self.grant = first, grant
+        self.new_hash = None
+
+    def receiver(self):
+        return RECOVERY_RECEIVE
 
     def issue(self):
         pair = super().issue()
@@ -972,7 +1029,7 @@ class Recovery(Witnessed):
     def enroll(self):
         self.guard()
         channel = self.channel()
-        require(call(channel, self.env, self.envelope("inspect")) == b"MDM_PRIVATE_OK\n")
+        require(channel == self.preflight)
         before = self.prerequisites()
         del before["new_mdm"]
         _, _, response = self.observe(
@@ -1324,33 +1381,34 @@ class Following(Witnessed):
 
 def recover(run, first, action):
     home = verify_installed(run)
-    grant = decision(first)
-    job = Recovery(first, grant, run)
-    reserved = job.base / "reserved"
-    rule = "recovery-reserved-" + grant["first_sha256"]
-    if action == "recover":
-        require(RECOVERY_ACCEPTANCE is None)
-        require(time.time() + 900 <= grant["valid_until"])
+    if action == "recover-close":
+        folder = first.base / ("recovery-" + first.node)
+        private_dir(folder)
+        job = CloseOnly(first, parse(read_file(folder / "reserved")))
+        job.reconcile(home)
+    else:
+        require(action == "recover" and RECOVERY_ACCEPTANCE is None)
+        grant = decision(first)
+        job = Recovery(first, grant, run)
         job.eligible()
-        audit_count(home, rule, 0)
-        # mkdir is the irreversible consumption point even on crash, before any external call.
+        require(time.time() + 900 <= grant["valid_until"] and not os.path.lexists(job.base))
+        audit_count(home, job.rule, 0)
+        # Authentication and the pinned route must work before spending the reservation.
+        job.identity()
+        job.preflight = job.channel()
+        established(first)
+        require(call(job.preflight, job.env, job.envelope("inspect")) == b"MDM_PRIVATE_OK\n")
+        same(decision(first), grant)
+        job.eligible()
+        audit_count(home, job.rule, 0)
+        require(time.time() + 900 <= grant["valid_until"])
         job.base.mkdir(mode=0o700)
-        private_json(reserved, job.binding)
-    else:
-        require(action == "recover-close" and not os.path.lexists(job.closed))
-        require(os.path.lexists(job.claim) and os.path.lexists(job.record))
-    require(job.base.resolve(strict=True) == job.base and job.base.is_dir())
-    info = job.base.stat()
-    require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700)
-    same(parse(read_file(reserved)), job.binding)
-    if action == "recover":
-        require(run.ledger("allow", rule) is True)
-    else:
-        job.bind_issue()
-        audit_count(home, job.issued_marker, 1)
-    audit_count(home, rule, 1)
-    job.identity()
-    job.lifecycle("enroll" if action == "recover" else "close")
+        private_dir(job.base)
+        private_json(job.base / "reserved", job.binding)
+        require(run.ledger("allow", job.rule) is True)
+        audit_count(home, job.rule, 1)
+        job.identity()
+        job.lifecycle("enroll")
     same(
         parse(read_file(job.closed)),
         dict(accepted=action == "recover", disabled=True, detached=True),
@@ -1361,7 +1419,7 @@ def recover(run, first, action):
     audit_count(home, final, 1)
     if action == "recover":
         same(decision(first), grant)
-        for marker in (rule, job.custody_marker, job.issued_marker):
+        for marker in (job.rule, job.custody_marker, job.issued_marker):
             audit_count(home, marker, 1)
         seal(run, job, RECOVERY_APPROVAL)
     print("CLOSED", job.node, action, "recovery disabled and detached")
