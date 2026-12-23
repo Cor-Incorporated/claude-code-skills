@@ -3,6 +3,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 python3 -I -B "$root/tests/linux_enrollment_cases.py"
+python3 -I -B "$root/tests/linux_recovery_cases.py"
 
 # Only mutate the isolated copy. The in-process fixture replaces all provider I/O.
 scratch="$(mktemp -d)"

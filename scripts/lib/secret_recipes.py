@@ -200,10 +200,11 @@ class Run:
                "rule": "recipe-%s-%s" % (self.recipe_name, rule), "cmd_head": head}
         if self.detail:
             row["detail"] = self.detail
-        subprocess.run(["bash", "-c", '. "$1" && aidd_ledger_append_record "$2" "${3:-claude-code}"', "_",
-                        self.ledger_lib, json.dumps(row, separators=(",", ":")),
-                        os.environ.get("AIDD_LEDGER_AGENT", "claude-code")],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        result = subprocess.run(["bash", "-c", '. "$1" && aidd_ledger_append_record "$2" "${3:-claude-code}"', "_",
+                                 self.ledger_lib, json.dumps(row, separators=(",", ":")),
+                                 os.environ.get("AIDD_LEDGER_AGENT", "claude-code")],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        return result.returncode == 0
 
     # --- values ------------------------------------------------------------------------------------------------
     def read_values(self):
