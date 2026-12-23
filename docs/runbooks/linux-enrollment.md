@@ -1,6 +1,6 @@
 # Linux端末の登録資格を1台ずつ渡す
 
-本レシピの対象は Cor. の承認済み5台のみ。専用サービス資格の発行、端末内の新規 `/var/lib/cloudflare-warp/mdm.xml` への供給、有効化と無効化を扱う。ポリシーの編集、端末の導入、業務権限の追加、既存の資格の変更は行わない。共通ツールの審査・配布前は架空値検査と dry-run に限る。
+本レシピの対象は Cor. の承認済み5台のみ。専用サービス資格の発行、端末内の新規 `/var/lib/cloudflare-warp/mdm.xml` への供給、有効化と無効化を扱う。ポリシーの編集、端末の導入、業務権限の追加、既存の資格の変更は行わない。共通ツールの審査・配布前は架空値検査と dry-run に限る。採用後は標準配布で scripts/lib/linux_enrollment_session.py と scripts/lib/linux_enrollment_receiver.py も同じ版で配置し、入口・レシピ・補助ファイルの照合が揃うまで実行しない。
 
 ## 運用者の順序
 
@@ -56,7 +56,7 @@ bash ~/.claude/scripts/register-secret-verified.sh --recipe cloudflare-linux-enr
 
 - 承認文書は decision（`preserve-unknown-mdm-after-verified-nonuse-once`）、cause（`unanswered-arm-unresolved`）、別々の owner_reference と review_reference、node、対象から始まる5台の order、target_sha256、first_sha256、prior_id、metadata、valid_from、valid_until、history を持つ。時刻は整数のUnix秒で復旧の許可期間を指定し、新しい資格の15分を期間内に収める。
 - first_sha256 は初回10件を名前順に並べ、各名称のUTF-8、NUL、本文のSHA-256生32バイトを順に連結した列のSHA-256。metadata は管理者が排他下で対象を確定した際の親デバイス・親inode・ファイルinode・サイズ・mtime_ns・ctime_nsの整数タプルをPythonの repr でUTF-8化したSHA-256。初回の内容や帰属を証明する値ではない。
-- history は旧資格の id、作成時刻 start、審査対象の区間終端 end（valid_from と一致）、coverage（`full-token-lifecycle`）、activations・uses・renewals各0、履歴文書の evidence_sha256。履歴文書は account、node、first_sha256、審査元の source_sha256、interval（historyからevidence_sha256を除く）を含む。独立した審査で原証の対象・網羅性とダイジェストを確認する。プログラムが原証提供者の署名を検証するわけではない。
+- history は旧資格の id、作成時刻 start、審査対象の区間終端 end（valid_from と一致）、coverage（`full-token-lifecycle`）、activations・uses・renewals・denials・failures 各0、counts_reconciled が真、collected_at（収集終了の整数Unix秒で valid_from 以上かつ照合時点以下）、履歴文書の evidence_sha256。履歴文書は account、node、first_sha256、審査元の source_sha256、interval（historyからevidence_sha256を除く）を含む。独立した審査で原証の対象・網羅性とダイジェストを確認する。プログラムが原証提供者の署名を検証するわけではない。
 - [認証履歴の表示範囲](https://developers.cloudflare.com/cloudflare-one/insights/logs/dashboard-logs/access-authentication-logs/)に注意する。一部アプリでの該当なし、現在無効、最終利用欄の空白のみでは不十分。管理者が有効化・利用・更新の履歴を旧資格の全期間で判定できなければ未承認のまま止める。[資格の読取仕様](https://developers.cloudflare.com/api/zero-trust/access/service-tokens/methods/get/)の last_seen_at が省略される場合もこの候補は停止する。nullだけで不使用を確定しない。
 
 ### 審査資料の取得と照合
@@ -86,13 +86,16 @@ for f in files:
     h.update(f.name.encode() + b"\0" + hashlib.sha256(read(f)).digest())
 print("target_sha256", hashlib.sha256(raw).hexdigest())
 print("first_sha256", h.hexdigest())
+print("history.start", json.dumps(json.loads(read(p / "issuer-run" / (node + ".issued")))["created"], allow_nan=False))
 PY
 ```
 
-対象機の保全担当は、対象と操作権限を確定した正式な管理コンソールで排他を確保してから次を実施する。旧ファイルの本文は開かない。出力は非公開の metadata のみ。
+history.start は発行記録の数値と型を小数部まで保持し、画面の表示時刻から再構成しない。画面と出力の母集団や件数の差を原証で説明できない場合、または拒否・失敗を含む全期間の記録を取得できない場合は停止する。空欄を0で補わない。
+
+対象機の保全担当は、対象と操作権限を確定した正式な管理コンソールで排他を確保してから次を実施する。以下は既存の管理権限で実施できる場合に限定し、権限不足なら停止する。旧ファイルの本文は開かない。出力は非公開の metadata のみ。
 
 ```sh
-/usr/bin/python3 -I -B - <<'PY'
+/usr/bin/sudo -n /usr/bin/python3 -I -B - <<'PY'
 import hashlib, os, pathlib, stat
 p = pathlib.Path("/var/lib/cloudflare-warp")
 a = p.lstat()
@@ -119,7 +122,7 @@ PY
 
 1. 旧資格の管理ID、版、無効、期限経過を照合する。実機上で未導入・旧経路、管理側で登録許可0・登録増分0・想定外0を確認する。recovery-before は before の new_mdm を除き、incident（custody の内容）、operator_ready、prior_unused_confirmed、uninstalled、exclusive_custody、registration_delta、unexpected を要求する。監督者が専有保全・継続的な履歴確認・実行時承認に対応できる時だけ進める。
 2. 旧MDMは未知の保全対象。本文を開かず、親0700・対象0600、root専用、単一通常ファイル、メタデータ一致を確認する。[RENAME_NOREPLACE](https://man7.org/linux/man-pages/man2/rename.2.html) でディレクトリ全体を同じ親直下の `cloudflare-warp-quarantine-1` に1回だけ隔離する。既存物、機能未対応、専有不能、結果不明は停止。保全の記録と監査を確認するまで発行不可。保管期間・処分は別決裁。障害時も旧MDMを削除、転用、交換、復元しない。
-3. 旧資格は変更しない。別名・別ID・無効開始の新資格だけを使う。profile で未関連付けの許可準備を unlinked_policy_ready として確認し、新規ディレクトリに限定供給。arm で prior_unused_confirmed、issued_unused_confirmed、今回の専用資格1件だけの関連付けを確認する。新MDMだけを読戻し、保全側はメタデータのみ照合する。
+3. 旧資格は変更しない。別名・別ID・無効開始の新資格だけを使う。profile で未関連付けの許可準備を unlinked_policy_ready として確認し、新規ディレクトリに限定供給。arm で prior_unused_confirmed、issued_unused_confirmed、今回の専用資格1件だけの関連付けを確認する。新MDMだけを読戻し、保全側はメタデータのみ照合する。予約・保全・発行の各監査が1件ずつあることを待機後と有効化直前に再照合し、欠落と重複は拒否する。実行中の無効化はこの照合に依存させない。
 4. registration と after には host_sha256（台帳の対象ホスト配列を fingerprint で計算）、host_device_sha256 と cloud_device_sha256（各面で観測した同一種別の正規端末IDを同じ方法で計算）を追加する。fingerprint は Python の json.dumps に sort_keys=True、allow_nan=False を指定してUTF-8化したSHA-256。管理画面と端末を独立に照合する。TPM拘束、既存経路、プロファイル、前後の同一性を確認する。
 5. 常に新資格の無効化、許可の解除と読戻しを優先する。新規の発行記録を特定できる未閉鎖時のみ `action=recover-close` で閉鎖できる。承認期限後や初回記録・承認文書・履歴文書の欠損時も閉鎖だけを扱う。固定された承認ダイジェスト、対象台帳、端末、初回の集計、旧IDと旧クライアントのダイジェストを予約に含め、新規の claim・issued と一体で発行監査に照合する。予約・発行監査各1件、閉鎖監査なし、本人と会社、新規資格の帰属を満たす場合に限り当該IDの読取と無効化を許可する。成功へ昇格させない。未帰属・通信断・異常時は管理者が新設分だけの停止を確認し、再発行せず再審査する。
 

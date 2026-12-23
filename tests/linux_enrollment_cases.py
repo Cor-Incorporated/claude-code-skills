@@ -89,6 +89,8 @@ def entry(tmp):
         "scripts/lib/secret_recipes.py",
         "scripts/lib/slack_oauth_code.py",
         "scripts/lib/linux_enrollment.py",
+        "scripts/lib/linux_enrollment_session.py",
+        "scripts/lib/linux_enrollment_receiver.py",
         "scripts/lib/" + DECL,
         "hooks/lib/aidd-ledger.sh",
     ):
@@ -312,6 +314,7 @@ class Fake:
         target = runpy.run_path(str(CODE))["execute"].__globals__
         target.update(TARGET=self.pin, call=self.call, private_json=self.write)
         session = target["Session"]
+        session.__init__.__globals__.update(call=self.call, private_json=self.write)
         get_tokens = session.tokens
         seen = self.closure_read
 

@@ -16,12 +16,13 @@ from pathlib import Path
 root,case=map(Path,sys.argv[1:])
 dest=case.parents[1]
 for name in ("scripts/lib/linux_enrollment.py","scripts/lib/secret_recipes.py",
+             "scripts/lib/linux_enrollment_session.py","scripts/lib/linux_enrollment_receiver.py",
              "scripts/lib/secret-verify-recipes.json","scripts/lib/slack_oauth_code.py",
              "tests/linux_enrollment_cases.py","hooks/lib/aidd-ledger.sh"):
     out=dest/name
     out.parent.mkdir(exist_ok=True,parents=True)
     shutil.copyfile(root/name, out)
-impl=dest/"scripts/lib/linux_enrollment.py"
+impl=dest/"scripts/lib/linux_enrollment_session.py"
 s=impl.read_text()
 guard='require(who["email"].casefold() == self.t["operator"] and [x["id"] for x in who["accounts"]] == [self.t["account"]])'
 import re
