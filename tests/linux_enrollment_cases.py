@@ -89,6 +89,8 @@ def entry(tmp):
         "scripts/lib/secret_recipes.py",
         "scripts/lib/slack_oauth_code.py",
         "scripts/lib/linux_enrollment.py",
+        "scripts/lib/linux_enrollment_session.py",
+        "scripts/lib/linux_enrollment_receiver.py",
         "scripts/lib/" + DECL,
         "hooks/lib/aidd-ledger.sh",
     ):
@@ -120,6 +122,8 @@ def entry(tmp):
         invoke(good + extra, 1)
     invoke(args(d, "mac") + ["--dry-run"], 1)
     invoke(args(d, action="rotate") + ["--dry-run"], 1)
+    invoke(args(d, action="recover"), 1)
+    invoke(args(d, action="recover-close"), 1)
     invoke([s if s != REPO else "Other/else" for s in good], 1)
     assert SECRET not in ledger.read_text()
     rows = [json.loads(x) for x in ledger.read_text().splitlines()]
@@ -133,6 +137,10 @@ def entry(tmp):
 
 
 class Fake:
+    @property
+    def label(self):
+        return "enroll6-" + self.node
+
     def __init__(self, d, node, fail):
         self.d, self.node, self.fail = d, node, fail
         self.t, self.pin = make(d)
@@ -204,7 +212,7 @@ class Fake:
         assert env["CLOUDFLARE_ACCOUNT_ID"] == self.t["account"]
         assert cmd[:3] == ["zero-trust", "access", "service-tokens"] and cmd[-2:] == ["--profile", profile]
         op = cmd[3]
-        name = "enroll6-" + self.node + "-only"
+        name = self.label + "-only"
         if op == "list":
             assert cmd[4:-2] == ["--name", name, "--quiet"], "list-pagination"
             return b"[{}]" if self.fail == "duplicate" else b"[]"
@@ -259,7 +267,7 @@ class Fake:
             return
         phase = obj["step"]
         common = dict(
-            profile="enroll6-" + self.node + "-posture",
+            profile=self.label + "-posture",
             mode="postureonly",
             os="linux",
             mode_switch=False,
@@ -306,6 +314,7 @@ class Fake:
         target = runpy.run_path(str(CODE))["execute"].__globals__
         target.update(TARGET=self.pin, call=self.call, private_json=self.write)
         session = target["Session"]
+        session.__init__.__globals__.update(call=self.call, private_json=self.write)
         get_tokens = session.tokens
         seen = self.closure_read
 
