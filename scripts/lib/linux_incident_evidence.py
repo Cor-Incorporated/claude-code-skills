@@ -9,14 +9,14 @@ from hashlib import sha256
 from pathlib import Path
 
 # Independent adoption and snapshot review are distinct. Neither is an input option.
-DECISION_SHA256 = None
 
 
 source = Path(__file__).resolve().with_name("linux_enrollment.py")
 info = source.lstat()
 if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022:
     raise ValueError("unsafe source")
-api = runpy.run_path(str(source))
+api = globals().get("dispatcher") or runpy.run_path(str(source))
+DECISION_SHA256 = api["INCIDENT_DECISION"]
 session = api["_session"]
 require, same, read, parse = (api[k] for k in ("require", "same", "read_file", "parse"))
 digest, fingerprint = api["digest_text"], api["fingerprint"]
@@ -54,6 +54,7 @@ def decision(target, folder):
         dict(
             retention_until=g["retention_until"],
             custodian=roles["examiner"],
+            examiner_key_sha256=digest(g["examiner_key_sha256"]),
             status="effective-once",
             history="unknown",
             cause="unanswered-arm-unresolved",
@@ -89,7 +90,7 @@ def containment(row, first, g, previous, ids, devices, isolated):
     for a in apps:
         same(a, dict(app=a["app"], matching_rules=[], unresolved_selectors=[], grants=[]))
     when = row["observed_at"]
-    require(type(when) is int and g["valid_from"] <= when < g["valid_until"])
+    require(type(when) in (int, float) and g["valid_from"] <= when < g["valid_until"])
     require(digest(cloud["origin"]) != digest(host["origin"]))
     require(cloud["old"]["last_seen"] is None)
     same(
@@ -145,7 +146,7 @@ def containment(row, first, g, previous, ids, devices, isolated):
     return when
 
 
-def replay(first, g, node, previous, home):
+def replay(first, g, node, previous, home, *, publishing=False):
     # Replay the same issued/claim/closed files and phase challenges as the dispatcher.
     # The incident has its own evidence contract; never modify the verified-nonuse contract.
     incident = node == first.node
@@ -155,6 +156,7 @@ def replay(first, g, node, previous, home):
         api["private_dir"](job.base)
         for attr in ("claim", "record", "closed", "attempt"):
             setattr(job, attr, job.base / getattr(job, attr).name)
+        job.name = "enroll6-" + node + "-r1-only"
         job.profile = "enroll6-" + node + "-r1-posture"
         job.grant = g
         job.binding = dict(
@@ -216,17 +218,17 @@ def replay(first, g, node, previous, home):
     )
     if not incident:
         same(api["successful"](job, previous), (proof, device))
-    api["audit_count"](home, "enrollment-proof-" + proof, 1)
+    api["audit_count"](home, "enrollment-proof-" + proof, int(not publishing))
     require(all(read(p) == data for p, data in files.items()))
-    return proof, device, job, at[next(iter(expected))], at["after"], at["arm"]
+    return proof, device, job, at[next(iter(expected))], at["after"], at["profile"], at["arm"]
 
 
-def verify_chain(target, folder):
+def verify_chain(target, folder, *, pending=False, active=None, context=None):
     first, g = decision(target, folder)
     home = Path.home() / ".claude"
     raw = read(folder / "snapshot.json")
     api["audit_count"](
-        home, "incident-reviewed-" + fingerprint([DECISION_SHA256, sha256(raw).hexdigest()]), 1
+        home, "incident-reviewed-" + fingerprint([DECISION_SHA256, sha256(raw).hexdigest()]), int(not pending)
     )
     snap = parse(raw)
     count = snap["accepted_prefix"]
@@ -236,9 +238,13 @@ def verify_chain(target, folder):
         dict(decision=DECISION_SHA256, accepted_prefix=count, evidence=[digest(p) for p in snap["evidence"]]),
     )
     require(len(snap["evidence"]) == count + 1)
-    expected_dirs = [first.base / ("recovery-" + first.node)] if count else []
+    if active is not None:
+        require(count < 5 and active == g["order"][count] and not pending)
+    reserved = count + int(active is not None)
+    expected_dirs = [first.base / ("recovery-" + first.node)] if reserved else []
     require(list(first.base.glob("recovery-*")) == expected_dirs)
     ids, clients, devices = {g["prior_id"]}, {first.rcpt["client_hash"]}, set()
+    prior = []
     previous = DECISION_SHA256
     ended = g["valid_from"]
     origins = set(g["records"].values())
@@ -248,8 +254,8 @@ def verify_chain(target, folder):
             if i
             else "recovery-reserved-" + g["first_sha256"]
         )
-        api["audit_count"](home, marker, int(i < count))
-        if i and i >= count:
+        api["audit_count"](home, marker, int(i < reserved))
+        if i and i >= reserved:
             require(not list(first.base.glob(n + ".*")))
     for i, pin in enumerate(snap["evidence"]):
         row = pinned(folder / f"stage-{i}.json", pin)
@@ -261,14 +267,29 @@ def verify_chain(target, folder):
             original(folder, origin)
             origins.add(origin)
         if i == count:
-            if i < 5:
-                require(time.time() + 900 <= g["valid_until"])
             same(row, dict(observation=row["observation"]))
-            require(0 <= time.time() - when < 60)
+            if active is None:
+                if i < 5:
+                    require(time.time() + 900 <= g["valid_until"])
+                require(0 <= time.time() - when < 60)
+            if context is not None:
+                context.update(
+                    first=first,
+                    grant=g,
+                    ids=ids,
+                    devices=devices,
+                    clients=clients,
+                    parent=fingerprint([previous, fingerprint(row["observation"])]),
+                    when=when,
+                    origins=origins,
+                    prior=prior,
+                    snapshot=sha256(raw).hexdigest(),
+                    count=count,
+                )
             break
         node = g["order"][i]
         parent = fingerprint([previous, fingerprint(row["observation"])])
-        proof, device, job, before, after, arm = replay(first, g, node, parent, home)
+        proof, device, job, before, after, profile, arm = replay(first, g, node, parent, home)
         require(when <= before < when + 60 and before <= job.rcpt["created"] <= after)
         require(
             job.rcpt["id"] not in ids and job.rcpt["client_hash"] not in clients and device not in devices
@@ -276,14 +297,14 @@ def verify_chain(target, folder):
         # Recheck exclusion after isolation and immediately before opening the one permitted policy.
         recheck = row["preopen"]
         checked = containment(recheck, first, g, parent, ids | {job.rcpt["id"]}, devices, True)
-        require(job.rcpt["created"] <= checked <= arm < checked + 60)
+        require(job.rcpt["created"] <= profile <= checked <= arm < checked + 60)
         for side in ("cloud", "host"):
             ref = recheck[side]["origin"]
             require(ref not in origins)
             original(folder, ref)
             origins.add(ref)
         seen = row["acceptance"]
-        require(type(seen["observed_at"]) is int and after <= seen["observed_at"] <= time.time())
+        require(type(seen["observed_at"]) in (int, float) and after <= seen["observed_at"] <= time.time())
         require(seen["observed_at"] - after < 60)
         same(
             row,
@@ -313,6 +334,7 @@ def verify_chain(target, folder):
         require(seen["independent_readback"] not in origins)
         original(folder, seen["independent_readback"])
         origins.add(seen["independent_readback"])
+        prior.append(job)
         ids.add(job.rcpt["id"])
         clients.add(job.rcpt["client_hash"])
         devices.add(device)

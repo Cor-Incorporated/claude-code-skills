@@ -69,6 +69,7 @@ def prepare(root, count, fail):
         roles=roles,
         account=t.t["account"],
         tpm={k: fp(k) for k in order},
+        examiner_key_sha256=fp("test-examiner"),
         applications_sha256=fp([fp("app")]),
         records={k: original(k) for k in ("case", "standard", "adoption", "risk")},
         valid_from=now - 190,
