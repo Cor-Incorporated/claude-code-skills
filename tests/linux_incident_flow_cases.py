@@ -187,6 +187,8 @@ class Flow(fixture["Trial"]):
         if cmd[0] == "/usr/bin/ssh-keygen":
             assert cmd[1:3] == ["-Y", "verify"]
             return real(cmd, **kwargs)
+        if self.fail == "reconcile-gap" and "incident-reconciled-" in json.loads(cmd[5])["rule"]:
+            return subprocess.CompletedProcess(cmd, 0)
         return super()._audit_call(real, cmd, **kwargs)
 
     def accept(self):
@@ -265,6 +267,25 @@ def exercise(key, fail):
             assert t.dispatch("incident-review") == 1
             for old in ("enroll", "close", "recover", "recover-close"):
                 assert t.dispatch(old) == 1
+            if fail in ("reconcile-gap", "proof-missing"):
+                if fail == "reconcile-gap":
+                    t.fail = "disable"
+                    assert t.dispatch("incident-enroll") == 1 and t.service["enabled"]
+                    t.fail = fail
+                    assert t.dispatch("incident-close") == 1
+                else:
+                    assert t.dispatch("incident-enroll") == 1
+                    assert "incident-closed-" in t.log.read_text()
+                closed = t.out / "node1.closed"
+                saved = closed.read_bytes()
+                assert load(closed)["accepted"] is (fail == "proof-missing")
+                assert not t.service["enabled"] and "detached" in t.steps
+                assert "enrollment-proof-" not in t.log.read_text()
+                ops = list(t.ops)
+                assert t.dispatch("incident-close") == 1 and t.ops == ops
+                assert t.dispatch("incident-enroll", "node2") == 1 and t.ops == ops
+                assert closed.read_bytes() == saved
+                return
             if fail in ("closed-lost", "reconciled-lost"):
                 if fail == "reconciled-lost":
                     t.fail = "disable"
@@ -346,6 +367,8 @@ if __name__ == "__main__":
             "late-open-loss",
             "late-ticket-loss",
             "skew",
+            "reconcile-gap",
+            "proof-missing",
             "conflicting-close",
             "closed-lost",
             "reconciled-lost",
