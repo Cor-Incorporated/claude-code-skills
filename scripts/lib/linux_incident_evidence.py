@@ -17,6 +17,10 @@ if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.getuid()) or info
     raise ValueError("unsafe source")
 api = globals().get("dispatcher") or runpy.run_path(str(source))
 DECISION_SHA256 = api["INCIDENT_DECISION"]
+# A 15 minute credential, plus a separate closing and audit reserve.
+# Neither window grants an extension to an expiring approval or credential.
+CLOSE_RESERVE = 900
+ISSUE_WINDOW = 900 + CLOSE_RESERVE
 session = api["_session"]
 require, same, read, parse = (api[k] for k in ("require", "same", "read_file", "parse"))
 digest, fingerprint = api["digest_text"], api["fingerprint"]
@@ -205,7 +209,8 @@ def replay(first, g, node, previous, home, *, publishing=False):
     session["check_phases"](job, phases, expected, start)
     at = {k: p["observed_at"] for k, p in phases.items()}
     require(start <= at["profile"] <= at["arm"] < job.rcpt["deadline"] <= g["valid_until"])
-    require(start + 900 <= g["valid_until"] and at["arm"] - at["profile"] < 60)
+    require(start + ISSUE_WINDOW <= g["valid_until"] and at["arm"] - at["profile"] < 60)
+    require(job.rcpt["deadline"] + CLOSE_RESERVE <= g["valid_until"])
     require(job.rcpt["created"] <= at["profile"] and at["after"] < g["valid_until"])
     require(0 <= start - at[next(iter(expected))] < 60 and job.rcpt["deadline"] - at["arm"] > 90)
     proof = fingerprint(
@@ -270,7 +275,7 @@ def verify_chain(target, folder, *, pending=False, active=None, context=None):
             same(row, dict(observation=row["observation"]))
             if active is None:
                 if i < 5:
-                    require(time.time() + 900 <= g["valid_until"])
+                    require(time.time() + ISSUE_WINDOW <= g["valid_until"])
                 require(0 <= time.time() - when < 60)
             if context is not None:
                 context.update(

@@ -318,9 +318,10 @@ class Attempt(Bound):
                 api["audit_count"](self.home, self.custody_marker, 1)
         if self.rcpt:
             self.attributable()
-            require(self.rcpt["deadline"] <= self.grant["valid_until"])
+            require(self.rcpt["deadline"] + e["CLOSE_RESERVE"] <= self.grant["valid_until"])
         else:
-            require(0 <= time.time() - ctx["when"] < 60 and time.time() + 900 <= self.grant["valid_until"])
+            require(0 <= time.time() - ctx["when"] < 60)
+            require(time.time() + e["ISSUE_WINDOW"] <= self.grant["valid_until"])
 
     def receiver(self):
         return api["RECOVERY_RECEIVE"] if self.initial else super().receiver()
@@ -466,6 +467,7 @@ class Attempt(Bound):
             self.check_before()
             require(not self.initial or hasattr(self, "custody_marker"))
             require(0 <= time.time() - parse(self.witness[self.claim])["start"] < 25)
+            require(time.time() + e["ISSUE_WINDOW"] <= self.grant["valid_until"])
         if "--enabled=true" in cmd:
             same(parse(read(self.attempt)), dict(id=self.rcpt["id"]))
             existing(self.ctx)
@@ -478,6 +480,7 @@ class Attempt(Bound):
             same(parse(read(self.attempt)), dict(id=self.rcpt["id"]))
             self.intact()
             require(self.rcpt["deadline"] > now + 90)
+            require(now + e["CLOSE_RESERVE"] <= self.grant["valid_until"])
         return Session.invoke(self, cmd, env)
 
     def finish(self):

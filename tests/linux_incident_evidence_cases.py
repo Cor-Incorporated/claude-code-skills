@@ -73,7 +73,7 @@ def prepare(root, count, fail):
         applications_sha256=fp([fp("app")]),
         records={k: original(k) for k in ("case", "standard", "adoption", "risk")},
         valid_from=now - 190,
-        valid_until=now + 1000,
+        valid_until=now + 2400,
     )
     if fail == "draft":
         g.update(status="draft")

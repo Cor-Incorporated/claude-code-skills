@@ -58,6 +58,8 @@ class Flow(fixture["Trial"]):
         self.observation = load(self.folder / "stage-0.json")["observation"]
         self.ids = [self.previous]
         self.g = load(self.folder / "decision.json")
+        if self.fail == "short-decision":
+            self.g["valid_until"] = int(time.time()) + 1799
         pub = b" ".join(key.with_suffix(".pub").read_bytes().split()[:2]) + b"\n"
         self.g["examiner_key_sha256"] = save(self.incident / "examiner.pub", pub)
         self.decision_pin = sha256(json.dumps(self.g, sort_keys=True).encode()).hexdigest()
@@ -254,6 +256,11 @@ def exercise(key, fail):
         t = for_case(Path(path).resolve(), key, fail)
         original = fixture["snapshot"](t.base)
         try:
+            if fail == "short-decision":
+                assert t.dispatch("incident-review") == 1 and not t.ops
+                assert t.dispatch("incident-enroll") == 1 and not t.ops
+                assert not (t.base / "incident-node1").exists()
+                return
             if fail in ("code-only", "recipe-only"):
                 assert t.dispatch("incident-review") == 1 and not t.ops
                 assert t.dispatch("incident-enroll") == 1 and not t.ops
@@ -362,6 +369,7 @@ if __name__ == "__main__":
         keygen("-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(key))
         for case in (
             "",
+            "short-decision",
             "code-only",
             "recipe-only",
             "late-open-loss",
