@@ -267,7 +267,7 @@ def exercise(key, fail):
                 return
             if fail == "signature":
                 (t.incident / "0.sig").write_bytes(b"invalid")
-                assert t.dispatch("incident-review") == 1 and not t.ops
+                assert t.dispatch("incident-review") == 1 and not t.ops, fail
                 return
             assert t.dispatch("incident-enroll") == 1 and not t.ops
             assert t.dispatch("incident-review") == 0, (fail, t.steps, t.ops)
