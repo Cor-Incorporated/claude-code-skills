@@ -15,6 +15,8 @@ RECIPE = "cloudflare-linux-enrollment"
 # A separate, reviewed adoption must pin one owner decision here AND in the recipe.
 RECOVERY_APPROVAL = None
 RECOVERY_ACCEPTANCE = None
+INCIDENT_DECISION = None
+INCIDENT_ACTIONS = ("incident-review", "incident-enroll", "incident-close")
 TARGET = "45f848fd881f11e49e0530e21c423b8b926199b814a04a0d899c8c31990d9c2a"
 
 _session_file = Path(__file__).resolve().with_name("linux_enrollment_session.py")
@@ -53,6 +55,7 @@ def contract(name, recipe):
         destination="new-root-only-mdm",
         recovery_approval_sha256=RECOVERY_APPROVAL,
         recovery_acceptance_sha256=RECOVERY_ACCEPTANCE,
+        incident_decision_sha256=INCIDENT_DECISION,
         target_sha256=TARGET,
         evidence=recipe["evidence"],
     )
@@ -67,7 +70,12 @@ def contract(name, recipe):
 
 def target(run, argv):
     node, action = run.params["node"], run.params["action"]
-    require(action in ("enroll", "close", "recover", "recover-close"))
+    if INCIDENT_DECISION is not None or action in INCIDENT_ACTIONS:
+        digest_text(INCIDENT_DECISION)
+        require(action in INCIDENT_ACTIONS and not run.dry)
+        require(RECOVERY_APPROVAL is None and RECOVERY_ACCEPTANCE is None)
+    else:
+        require(action in ("enroll", "close", "recover", "recover-close"))
     expected = contract(run.recipe_name, run.recipe)
     args = [
         "--recipe",
@@ -704,6 +712,15 @@ def execute(run, argv):
     require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700)
     with open(Path(run.repo_dir) / "enrollment6-review-target.json", "rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if action in INCIDENT_ACTIONS:
+            verify_installed(run)
+            require(os.path.samestat(os.fstat(lock.fileno()), Path(lock.name).lstat()))
+            same(target(run, argv)[0], t)
+            module = Path(__file__).resolve().with_name("linux_incident_flow.py")
+            st = module.lstat()
+            require(stat.S_ISREG(st.st_mode) and st.st_uid in (0, os.getuid()) and not st.st_mode & 0o022)
+            flow = runpy.run_path(str(module), init_globals={"dispatcher": globals()})
+            return flow["execute"](run, job, action, lock)
         if recovery:
             return recover(run, job, action)
         if action == "enroll" and RECOVERY_ACCEPTANCE is not None:

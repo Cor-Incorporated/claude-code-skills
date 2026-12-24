@@ -729,7 +729,12 @@ class Trial(base["Fake"]):
         if self.fail == "redirect":
             env["AIDD_LEDGER_PATH"] = str(self.d / "elsewhere")
 
-        def adapter(path):
+        loader = runpy.run_path
+
+        def adapter(path, **kwargs):
+            if Path(path).name in ("linux_incident_flow.py", "linux_incident_evidence.py"):
+                assert Path(path).parent == self.lib
+                return loader(path, **kwargs)
             assert Path(path).name == "linux_enrollment.py"
             return mod
 
