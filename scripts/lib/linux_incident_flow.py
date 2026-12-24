@@ -151,9 +151,9 @@ class Admission:
                 ticket_marker(prior),
                 issue_marker(prior),
                 "incident-open-" + fp([pin, prior.node, row["preopen"]]),
-                "incident-closed-" + fp([pin, prior.node, prior.rcpt]),
             ):
                 api["audit_count"](self.home, marker, 1)
+            terminal(self.home, prior, closed=1, reconciled=0)
             previous = fp([row["acceptance"]["proof"], row_pin])
             ids.append(prior.rcpt["id"])
             clients.append(prior.rcpt["client_hash"])
@@ -193,6 +193,13 @@ def issue_marker(job):
     )
 
 
+def terminal(home, job, *, closed, reconciled):
+    # File loss is never authority to repeat a terminal action.
+    suffix = fp([pin, job.node, job.rcpt])
+    api["audit_count"](home, "incident-closed-" + suffix, closed)
+    api["audit_count"](home, "incident-reconciled-" + suffix, reconciled)
+
+
 class Bound(Witnessed):
     def __init__(self, job, run):
         super().__init__(job.t, job.node)
@@ -217,6 +224,7 @@ class Bound(Witnessed):
         require(self.rcpt["id"] not in self.ticket["excluded"])
         require(self.rcpt["client_hash"] not in self.ticket["clients"])
         api["audit_count"](self.home, issue_marker(self), 1)
+        terminal(self.home, self, closed=0, reconciled=0)
 
     def tokens(self, *args):
         if args[0] in ("get", "update"):
@@ -234,7 +242,9 @@ class Bound(Witnessed):
         self.identity()
         self.lifecycle("close")
         same(parse(read(self.closed)), dict(accepted=False, disabled=True, detached=True))
+        terminal(self.home, self, closed=0, reconciled=0)
         audit(self.home, self.run, "incident-reconciled-" + fp([pin, self.node, self.rcpt]))
+        terminal(self.home, self, closed=0, reconciled=1)
 
     def invoke(self, cmd, env):
         if cmd[0] != "auth":
@@ -482,13 +492,16 @@ class Attempt(Bound):
         require(self.open_proof(closed=True) == self.open_marker)
         api["audit_count"](self.home, self.open_marker, 1)
         self.intact()
+        terminal(self.home, self, closed=0, reconciled=0)
         if self.initial:
             audit(self.home, self.run, api["final_rule"](self, "recover"))
         audit(self.home, self.run, "incident-closed-" + fp([pin, self.node, self.rcpt]))
         args = (self.first, self.grant, self.node, self.parent, self.home)
         proof = e["replay"](*args, publishing=True)[0]
+        terminal(self.home, self, closed=1, reconciled=0)
         audit(self.home, self.run, "enrollment-proof-" + proof)
         require(e["replay"](*args)[0] == proof)
+        terminal(self.home, self, closed=1, reconciled=0)
 
 
 def execute(run, job, action, lock):

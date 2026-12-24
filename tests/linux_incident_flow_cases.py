@@ -265,11 +265,32 @@ def exercise(key, fail):
             assert t.dispatch("incident-review") == 1
             for old in ("enroll", "close", "recover", "recover-close"):
                 assert t.dispatch(old) == 1
-            if fail in ("ticket-lost", "issue-lost"):
+            if fail in ("closed-lost", "reconciled-lost"):
+                if fail == "reconciled-lost":
+                    t.fail = "disable"
+                    assert t.dispatch("incident-enroll") == 1 and t.service["enabled"]
+                    t.fail = ""
+                    assert t.dispatch("incident-close") == 0
+                else:
+                    assert t.dispatch("incident-enroll") == 0
+                closed = t.out / "node1.closed"
+                assert load(closed)["accepted"] is (fail == "closed-lost")
+                closed.unlink()
+                ops = list(t.ops)
+                assert t.dispatch("incident-close") == 1
+                assert t.ops == ops and not closed.exists(), fail
+                return
+            if fail in ("ticket-lost", "issue-lost", "conflicting-close"):
                 assert t.dispatch("incident-enroll") == 0
                 t.accept()
                 if fail == "ticket-lost":
                     (t.base / "incident-node1" / "ticket").unlink()
+                elif fail == "conflicting-close":
+                    (line,) = (
+                        s for s in t.log.read_bytes().splitlines(keepends=True) if b"incident-closed-" in s
+                    )
+                    with t.log.open("ab") as log:
+                        log.write(line.replace(b"incident-closed-", b"incident-reconciled-"))
                 else:
                     lines = t.log.read_bytes().splitlines(keepends=True)
                     t.log.write_bytes(b"".join(line for line in lines if b"incident-issued-" not in line))
@@ -325,6 +346,9 @@ if __name__ == "__main__":
             "late-open-loss",
             "late-ticket-loss",
             "skew",
+            "conflicting-close",
+            "closed-lost",
+            "reconciled-lost",
             "issue-lost",
             "ticket-lost",
             "old-open",
